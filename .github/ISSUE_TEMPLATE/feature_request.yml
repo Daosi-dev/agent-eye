@@ -1,0 +1,52 @@
+name: Feature Request
+description: Suggest a new capability, browser/desktop command, performance optimization, or agent integration.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make **Agent-Eye (`antigravity-human-control`)** faster, smarter, or easier for AI agents? Share the details below.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - "Tier 1: Browser CDP & Web Automation"
+        - "Tier 2: Windows UIA & Native Dialogs"
+        - "Tier 2.5: WinRT OCR & Text Matching"
+        - "Tier 3: Vision / Coordinates / Drag & Kinematics"
+        - "Tier 4: Input / Hotkeys / Window & Clipboard Lifecycle"
+        - "Batch Pipeline & CLI Ergonomics"
+        - "Installer / Multi-Agent Integration"
+        - "System Tray Companion & Debug HUD"
+        - "Documentation / Benchmarks / Launch Showcase"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow is currently slow, awkward, or impossible?
+      placeholder: "When automating [app / website], an AI agent currently has to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / CLI Interface
+      description: Describe the CLI command, flags, JSON response shape, or behavior you'd like to see.
+      placeholder: "Add `agent-eye <command> --flag ...` returning `{ok, tier, ...}`"
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered & Additional Context
+      description: Any workarounds, comparable tools, or links/screenshots.
+    validations:
+      required: false

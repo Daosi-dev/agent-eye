@@ -1,0 +1,92 @@
+name: Bug Report
+description: Report a bug, regression, installer problem, or unexpected error code in Agent-Eye (antigravity-human-control).
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **Agent-Eye (`antigravity-human-control`)**!
+        Please include your `agent-eye doctor` output so we can reproduce Windows DPI, integrity, UIA, OCR, or CDP conditions quickly.
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Affected Tier / Subsystem
+      options:
+        - "Tier 1: Browser CDP (snapshot --mode dom, tabs, fill, eval, WS pool)"
+        - "Tier 2: Windows UIA Tree / #32770 File Dialog"
+        - "Tier 2.5: WinRT OCR"
+        - "Tier 3: Vision 1000x1000 / Bezier Drag & NCC Verify"
+        - "Tier 4: Low-Level Input / Atomic Clipboard / Vietnamese IME"
+        - "Warm Daemon / CLI / Batch Pipeline"
+        - "Installer / Uninstaller (install.ps1, install.bat, uninstall.ps1)"
+        - "System Tray Companion / Debug HUD"
+        - "Skill Docs / References (SKILL.md)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: agent_host
+    attributes:
+      label: AI Agent / Host Environment
+      options:
+        - "Antigravity"
+        - "Claude Code"
+        - "Codex CLI"
+        - "Gemini CLI"
+        - "Standalone PowerShell / Python CLI"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Windows Version & Python / Installer Method
+      description: Example — Windows 11 24H2 (150% DPI), installed via remote `irm | iex` (uv Python 3.12).
+      placeholder: "Windows 11 24H2, 1920x1080 @ 125% DPI, uv Python 3.12"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Clear summary of the bug and what you expected instead.
+      placeholder: "Running `agent-eye snapshot --mode dom` returned..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact command(s) or batch JSON that trigger the issue.
+      render: powershell
+      placeholder: |
+        agent-eye snapshot --mode auto --window "Notepad"
+        agent-eye click --ref e1
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: Output of `agent-eye doctor` & Failing Command JSON
+      description: Paste the JSON returned by `agent-eye doctor` and the failing command (remove any private window titles or URLs).
+      render: json
+      placeholder: |
+        {"ok": true, "dpi_awareness": "PER_MONITOR_AWARE_V2", "integrity": "medium", ...}
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Preflight Checklist
+      options:
+        - label: I checked that the target app is not running at Administrator integrity (`ELEVATION_REQUIRED`) or behind a CAPTCHA gate (`HUMAN_HANDOFF_REQUIRED`).
+          required: false
+        - label: I searched existing issues to confirm this is not a duplicate.
+          required: true

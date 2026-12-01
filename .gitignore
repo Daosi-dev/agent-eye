@@ -14,9 +14,18 @@ artifacts/
 tmp/
 *.log
 snapshots/
+
+# Media allowlist (ignore generated scratch renders; track committed brand & showcase assets)
 media/*
 !media/agent-eye-launch-v3-60fps.mp4
 !media/agent-eye-poster.png
+!media/agent-eye-preview.webp
+!media/agent-eye-poster-opt.jpg
+!media/agent-eye-icon.svg
+!media/agent-eye-icon.ico
+!media/agent-eye-banner.svg
+!media/agent-eye-social.png
+!media/architecture.svg
 
 # OS / IDE
 .DS_Store
