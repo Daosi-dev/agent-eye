@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" width="1120" height="440" role="img" aria-label="Agent-Eye 5-Tier Smart Telemetry Router Architecture Diagram">
+  <title>Agent-Eye — 5-Tier Smart Telemetry Router Architecture</title>
+  <defs>
+    <clipPath id="arch-clip"><rect x="1" y="1" width="1118" height="438" rx="14"/></clipPath>
+    <clipPath id="n1-clip"><rect x="36" y="58" width="244" height="86" rx="8"/></clipPath>
+    <clipPath id="n2-clip"><rect x="322" y="58" width="368" height="86" rx="8"/></clipPath>
+    <clipPath id="n3-clip"><rect x="732" y="58" width="352" height="86" rx="8"/></clipPath>
+    <clipPath id="t1-clip"><rect x="36" y="199" width="250" height="118" rx="8"/></clipPath>
+    <clipPath id="t2-clip"><rect x="302" y="199" width="250" height="118" rx="8"/></clipPath>
+    <clipPath id="t25-clip"><rect x="568" y="199" width="250" height="118" rx="8"/></clipPath>
+    <clipPath id="t3-clip"><rect x="834" y="199" width="250" height="118" rx="8"/></clipPath>
+    <clipPath id="t4-clip"><rect x="36" y="349" width="1048" height="68" rx="8"/></clipPath>
+    <marker id="arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#141413"/>
+    </marker>
+    <marker id="arrow-verm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D4451A"/>
+    </marker>
+    <marker id="arrow-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1E6B4B"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8C877D"/>
+    </marker>
+    <style>
+      .sans { font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, SFMono-Regular, monospace; }
+    </style>
+  </defs>
+
+  <!-- Self-contained Warm Studio Alabaster Specimen Frame (legible in both GitHub Light & Dark themes) -->
+  <g clip-path="url(#arch-clip)">
+    <rect x="1" y="1" width="1118" height="438" rx="14" fill="#F4F2EC"/>
+    <rect x="0" y="436" width="1120" height="4" fill="#D4451A"/>
+  </g>
+  <rect x="1" y="1" width="1118" height="438" rx="14" fill="none" stroke="#DAD5CA" stroke-width="1.5"/>
+
+  <!-- Subtle Swiss Corner Registration Marks -->
+  <g stroke="#6E6B64" stroke-opacity="0.45" stroke-width="1">
+    <line x1="14" y1="20" x2="24" y2="20"/><line x1="19" y1="15" x2="19" y2="25"/>
+    <line x1="1096" y1="20" x2="1106" y2="20"/><line x1="1101" y1="15" x2="1101" y2="25"/>
+    <line x1="14" y1="420" x2="24" y2="420"/><line x1="19" y1="415" x2="19" y2="425"/>
+    <line x1="1096" y1="420" x2="1106" y2="420"/><line x1="1101" y1="415" x2="1101" y2="425"/>
+  </g>
+
+  <!-- Running Editorial Header -->
+  <text x="36" y="29" class="mono" font-size="11" letter-spacing="1.1">
+    <tspan fill="#D4451A" font-weight="700">01</tspan>
+    <tspan fill="#6E6B64">  /  5-TIER SMART TELEMETRY ROUTER ARCHITECTURE</tspan>
+  </text>
+  <text x="1084" y="29" text-anchor="end" class="mono" font-size="10.5" fill="#6E6B64" letter-spacing="1.0">ANTIGRAVITY-HUMAN-CONTROL  ·  v2.2</text>
+  <line x1="36" y1="42" x2="1084" y2="42" stroke="#DAD5CA" stroke-width="1"/>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 1: CLI / AI Agent -> Warm Daemon + UIPI -> Smart Capability Router -->
+  <!-- ===================================================================== -->
+
+  <!-- Node 1: CLI / AI Agent -->
+  <g clip-path="url(#n1-clip)">
+    <rect x="36" y="58" width="244" height="86" fill="#FFFFFF"/>
+    <rect x="36" y="58" width="5" height="86" fill="#141413"/>
+  </g>
+  <rect x="36" y="58" width="244" height="86" rx="8" fill="none" stroke="#141413" stroke-width="1.3"/>
+  <text x="54" y="78" class="mono" font-size="9.5" font-weight="700" fill="#6E6B64" letter-spacing="0.8">INGRESS  ·  &lt;25ms STDLIB</text>
+  <text x="54" y="102" class="sans" font-size="16.5" font-weight="700" fill="#141413" letter-spacing="-0.3">CLI / AI Agent</text>
+  <text x="54" y="121" class="mono" font-size="10" fill="#4B4944">cli.py · Antigravity / Claude</text>
+  <text x="54" y="135" class="mono" font-size="9.2" fill="#6E6B64">JSON Pipeline · Batch Steps</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="280" y1="101" x2="318" y2="101" stroke="#D4451A" stroke-width="1.8" marker-end="url(#arrow-verm)"/>
+  <text x="299" y="92" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#D4451A">&lt;10ms</text>
+
+  <!-- Node 2: Warm Daemon (<10ms IPC) + UIPI Guard (Matte Charcoal Anchor) -->
+  <g clip-path="url(#n2-clip)">
+    <rect x="322" y="58" width="368" height="86" fill="#141413"/>
+    <rect x="322" y="58" width="368" height="4" fill="#D4451A"/>
+  </g>
+  <text x="342" y="79" class="mono" font-size="9.5" font-weight="700" fill="#E87854" letter-spacing="0.8">127.0.0.1 TCP_NODELAY  ·  PERSISTENT</text>
+  <text x="342" y="103" class="sans" font-size="15.5" font-weight="700" fill="#F4F2EC" letter-spacing="-0.25">Warm Daemon (&lt;10ms IPC) + UIPI Guard</text>
+  <text x="342" y="122" class="mono" font-size="10" fill="#CFCAC0">bridge_daemon.py · Session Key ACL</text>
+  <text x="342" y="136" class="mono" font-size="9.2" fill="#9E988C">Medium / High Integrity Boundary Guard</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="690" y1="101" x2="728" y2="101" stroke="#141413" stroke-width="1.8" marker-end="url(#arrow-ink)"/>
+  <text x="709" y="92" text-anchor="middle" class="mono" font-size="9.2" font-weight="600" fill="#6E6B64">RPC</text>
+
+  <!-- Node 3: Smart Capability Router -->
+  <g clip-path="url(#n3-clip)">
+    <rect x="732" y="58" width="352" height="86" fill="#FFFFFF"/>
+    <rect x="732" y="58" width="5" height="86" fill="#D4451A"/>
+  </g>
+  <rect x="732" y="58" width="352" height="86" rx="8" fill="none" stroke="#D4451A" stroke-width="1.5"/>
+  <text x="750" y="78" class="mono" font-size="9.5" font-weight="700" fill="#D4451A" letter-spacing="0.8">FALLBACK_ROUTER.PY  ·  SMART DISPATCH</text>
+  <text x="750" y="102" class="sans" font-size="16.5" font-weight="700" fill="#141413" letter-spacing="-0.3">Smart Capability Router</text>
+  <text x="750" y="121" class="mono" font-size="10" fill="#4B4944">Route Cache + 80ms UIA Circuit Breaker</text>
+  <text x="750" y="135" class="mono" font-size="9.2" fill="#6E6B64">Window Classifier · Human Gate Detector</text>
+
+  <!-- ===================================================================== -->
+  <!-- BUS DISTRIBUTION RAIL: Smart Capability Router -> Tiers 1, 2, 2.5, 3  -->
+  <!-- ===================================================================== -->
+  <path d="M 908 144 L 908 168" fill="none" stroke="#D4451A" stroke-width="1.8"/>
+  <line x1="161" y1="168" x2="959" y2="168" stroke="#D4451A" stroke-width="1.8"/>
+  <line x1="161" y1="168" x2="161" y2="195" stroke="#D4451A" stroke-width="1.6" marker-end="url(#arrow-verm)"/>
+  <line x1="427" y1="168" x2="427" y2="195" stroke="#D4451A" stroke-width="1.6" marker-end="url(#arrow-verm)"/>
+  <line x1="693" y1="168" x2="693" y2="195" stroke="#D4451A" stroke-width="1.6" marker-end="url(#arrow-verm)"/>
+  <line x1="959" y1="168" x2="959" y2="195" stroke="#D4451A" stroke-width="1.6" marker-end="url(#arrow-verm)"/>
+
+  <!-- Rail Label Pill -->
+  <rect x="430" y="157" width="260" height="21" rx="10.5" fill="#F4F2EC" stroke="#DAD5CA" stroke-width="1"/>
+  <text x="560" y="171" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#6E6B64" letter-spacing="0.6">DETERMINISTIC TIER SELECTION</text>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 2: 4 Execution Tiers (Tier 1, Tier 2, Tier 2.5, Tier 3)         -->
+  <!-- ===================================================================== -->
+
+  <!-- Tier 1: Raw CDP -->
+  <g clip-path="url(#t1-clip)">
+    <rect x="36" y="199" width="250" height="118" fill="#FFFFFF"/>
+    <rect x="36" y="199" width="250" height="4" fill="#141413"/>
+  </g>
+  <rect x="36" y="199" width="250" height="118" rx="8" fill="none" stroke="#DAD5CA" stroke-width="1.2"/>
+  <text x="52" y="221" class="mono" font-size="10" font-weight="700" fill="#D4451A" letter-spacing="0.7">TIER 1</text>
+  <rect x="218" y="208" width="54" height="18" rx="4" fill="#EAF4EF" stroke="#BBD8C9" stroke-width="0.9"/>
+  <text x="245" y="220" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#1E6B4B">&lt;15ms</text>
+  <text x="52" y="245" class="sans" font-size="16" font-weight="700" fill="#141413" letter-spacing="-0.3">Raw CDP</text>
+  <text x="52" y="263" class="sans" font-size="11.5" fill="#6E6B64">Chrome · Edge · Brave DOM</text>
+  <line x1="52" y1="275" x2="270" y2="275" stroke="#ECE8DE" stroke-width="1"/>
+  <text x="52" y="292" class="mono" font-size="9.8" fill="#4B4944">• Persistent WebSocket Bus</text>
+  <text x="52" y="307" class="mono" font-size="9.8" fill="#1E6B4B">• 100% Background (0px drift)</text>
+
+  <!-- Tier 2: Fast UIA + #32770 -->
+  <g clip-path="url(#t2-clip)">
+    <rect x="302" y="199" width="250" height="118" fill="#FFFFFF"/>
+    <rect x="302" y="199" width="250" height="4" fill="#141413"/>
+  </g>
+  <rect x="302" y="199" width="250" height="118" rx="8" fill="none" stroke="#DAD5CA" stroke-width="1.2"/>
+  <text x="318" y="221" class="mono" font-size="10" font-weight="700" fill="#D4451A" letter-spacing="0.7">TIER 2</text>
+  <rect x="484" y="208" width="54" height="18" rx="4" fill="#F4F2EC" stroke="#DAD5CA" stroke-width="0.9"/>
+  <text x="511" y="220" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#141413">~20ms</text>
+  <text x="318" y="245" class="sans" font-size="16" font-weight="700" fill="#141413" letter-spacing="-0.3">Fast UIA + #32770</text>
+  <text x="318" y="263" class="sans" font-size="11.5" fill="#6E6B64">Native Win32 &amp; File Dialogs</text>
+  <line x1="318" y1="275" x2="536" y2="275" stroke="#ECE8DE" stroke-width="1"/>
+  <text x="318" y="292" class="mono" font-size="9.8" fill="#4B4944">• Invoke / Value Patterns</text>
+  <text x="318" y="307" class="mono" font-size="9.8" fill="#4B4944">• #32770 Save/Open Fast-Path</text>
+
+  <!-- Tier 2.5: WinRT OCR -->
+  <g clip-path="url(#t25-clip)">
+    <rect x="568" y="199" width="250" height="118" fill="#FFFFFF"/>
+    <rect x="568" y="199" width="250" height="4" fill="#6E6B64"/>
+  </g>
+  <rect x="568" y="199" width="250" height="118" rx="8" fill="none" stroke="#DAD5CA" stroke-width="1.2"/>
+  <text x="584" y="221" class="mono" font-size="10" font-weight="700" fill="#D4451A" letter-spacing="0.7">TIER 2.5</text>
+  <rect x="750" y="208" width="54" height="18" rx="4" fill="#F4F2EC" stroke="#DAD5CA" stroke-width="0.9"/>
+  <text x="777" y="220" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#141413">~48ms</text>
+  <text x="584" y="245" class="sans" font-size="16" font-weight="700" fill="#141413" letter-spacing="-0.3">WinRT OCR</text>
+  <text x="584" y="263" class="sans" font-size="11.5" fill="#6E6B64">Persistent GPU Text Worker</text>
+  <line x1="584" y1="275" x2="802" y2="275" stroke="#ECE8DE" stroke-width="1"/>
+  <text x="584" y="292" class="mono" font-size="9.8" fill="#4B4944">• Canvas Apps &amp; Custom UI</text>
+  <text x="584" y="307" class="mono" font-size="9.8" fill="#4B4944">• Auto-Promoted on UIA Miss</text>
+
+  <!-- Tier 3: Outer-Ruler 1000x1000 Vision -->
+  <g clip-path="url(#t3-clip)">
+    <rect x="834" y="199" width="250" height="118" fill="#FFFFFF"/>
+    <rect x="834" y="199" width="250" height="4" fill="#D4451A"/>
+  </g>
+  <rect x="834" y="199" width="250" height="118" rx="8" fill="none" stroke="#DAD5CA" stroke-width="1.2"/>
+  <text x="850" y="221" class="mono" font-size="10" font-weight="700" fill="#D4451A" letter-spacing="0.7">TIER 3</text>
+  <rect x="1016" y="208" width="54" height="18" rx="4" fill="#FDEEE9" stroke="#F0C0B0" stroke-width="0.9"/>
+  <text x="1043" y="220" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#D4451A">~35ms</text>
+  <text x="850" y="245" class="sans" font-size="16" font-weight="700" fill="#141413" letter-spacing="-0.3">Outer-Ruler Vision</text>
+  <text x="850" y="263" class="sans" font-size="11.5" fill="#6E6B64">1000×1000 Coordinate Grid</text>
+  <line x1="850" y1="275" x2="1068" y2="275" stroke="#ECE8DE" stroke-width="1"/>
+  <text x="850" y="292" class="mono" font-size="9.8" fill="#4B4944">• Per-Monitor DPI v2 Map</text>
+  <text x="850" y="307" class="mono" font-size="9.8" fill="#4B4944">• Bézier Drag + NCC Lock</text>
+
+  <!-- ===================================================================== -->
+  <!-- CONVERGENCE ARROWS -> TIER 4 HARDWARE & CLIPBOARD SUBSTRATE           -->
+  <!-- ===================================================================== -->
+  <line x1="161" y1="317" x2="161" y2="345" stroke="#8C877D" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrow-muted)"/>
+  <line x1="427" y1="317" x2="427" y2="345" stroke="#8C877D" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrow-muted)"/>
+  <line x1="693" y1="317" x2="693" y2="345" stroke="#1E6B4B" stroke-width="1.6" marker-end="url(#arrow-sage)"/>
+  <line x1="959" y1="317" x2="959" y2="345" stroke="#1E6B4B" stroke-width="1.6" marker-end="url(#arrow-sage)"/>
+  <text x="826" y="335" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#1E6B4B">PHYSICAL INPUT / TEXT FALLBACK</text>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 3: TIER 4 Low-Level ScanCode + Atomic Clipboard Foundation      -->
+  <!-- ===================================================================== -->
+  <g clip-path="url(#t4-clip)">
+    <rect x="36" y="349" width="1048" height="68" fill="#FFFFFF"/>
+    <rect x="36" y="349" width="6" height="68" fill="#1E6B4B"/>
+  </g>
+  <rect x="36" y="349" width="1048" height="68" rx="8" fill="none" stroke="#141413" stroke-width="1.4"/>
+
+  <text x="58" y="370" class="mono" font-size="10" font-weight="700" fill="#1E6B4B" letter-spacing="0.8">TIER 4  ·  LOW-LEVEL HARDWARE SUBSTRATE &amp; SAFETY LAYER</text>
+  <text x="58" y="397" class="sans" font-size="17" font-weight="700" fill="#141413" letter-spacing="-0.3">Low-Level ScanCode + Atomic Clipboard</text>
+
+  <!-- 3 Crisp Substrate Spec Chips -->
+  <rect x="444" y="365" width="206" height="36" rx="6" fill="#F4F2EC" stroke="#DAD5CA" stroke-width="1"/>
+  <text x="547" y="381" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#141413">SendInput ScanCodes</text>
+  <text x="547" y="394" text-anchor="middle" class="mono" font-size="8.8" fill="#6E6B64">64-bit Win32 · Hotkey Guard</text>
+
+  <rect x="662" y="365" width="204" height="36" rx="6" fill="#F4F2EC" stroke="#DAD5CA" stroke-width="1"/>
+  <text x="764" y="381" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#141413">Atomic UTF-16LE Paste</text>
+  <text x="764" y="394" text-anchor="middle" class="mono" font-size="8.8" fill="#6E6B64">Vietnamese IME + Restore</text>
+
+  <rect x="878" y="365" width="190" height="36" rx="6" fill="#EAF4EF" stroke="#BBD8C9" stroke-width="1"/>
+  <text x="973" y="381" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#1E6B4B">Ctrl+Alt+Esc Panic</text>
+  <text x="973" y="394" text-anchor="middle" class="mono" font-size="8.8" fill="#1E6B4B">Win32 Debug HUD · Tray</text>
+</svg>

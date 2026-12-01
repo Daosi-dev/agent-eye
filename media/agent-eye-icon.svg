@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Agent-Eye Optical Aperture Icon">
+  <title>Agent-Eye — Precision Optical Aperture Mark</title>
+  <!-- Warm Studio Alabaster Optical Housing -->
+  <circle cx="256" cy="256" r="232.0" fill="#F4F2EC"/>
+  <!-- Outer Precision Bezel Ring -->
+  <circle cx="256" cy="256" r="222.49" fill="none" stroke="#141413" stroke-width="19.02"/>
+  <!-- Coordinate Vernier Ruler Ticks -->
+  <g id="vernier-ticks">
+    <line x1="433.48" y1="256.00" x2="459.00" y2="256.00" stroke="#141413" stroke-width="6.5" stroke-linecap="round"/>
+    <line x1="417.74" y1="349.38" x2="431.80" y2="357.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="349.38" y1="417.74" x2="357.50" y2="431.80" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="256.00" y1="433.48" x2="256.00" y2="459.00" stroke="#141413" stroke-width="6.5" stroke-linecap="round"/>
+    <line x1="162.62" y1="417.74" x2="154.50" y2="431.80" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="94.26" y1="349.38" x2="80.20" y2="357.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="78.52" y1="256.00" x2="53.00" y2="256.00" stroke="#141413" stroke-width="6.5" stroke-linecap="round"/>
+    <line x1="94.26" y1="162.62" x2="80.20" y2="154.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="162.62" y1="94.26" x2="154.50" y2="80.20" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="256.00" y1="78.52" x2="256.00" y2="53.00" stroke="#141413" stroke-width="6.5" stroke-linecap="round"/>
+    <line x1="349.38" y1="94.26" x2="357.50" y2="80.20" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+    <line x1="417.74" y1="162.62" x2="431.80" y2="154.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7" stroke-linecap="round"/>
+  </g>
+  <!-- Inner Optical Scale Ring -->
+  <circle cx="256" cy="256" r="168.20" fill="none" stroke="#6E6B64" stroke-opacity="0.52" stroke-width="3.5"/>
+  <!-- Six Architectural Aperture Blades -->
+  <g id="aperture-blades">
+    <line x1="335.59" y1="264.44" x2="379.01" y2="356.62" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+    <line x1="288.49" y1="329.15" x2="230.37" y2="412.84" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+    <line x1="208.90" y1="320.71" x2="107.36" y2="312.22" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+    <line x1="176.41" y1="247.56" x2="132.99" y2="155.38" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+    <line x1="223.51" y1="182.85" x2="281.63" y2="99.16" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+    <line x1="303.10" y1="191.29" x2="404.64" y2="199.78" stroke="#141413" stroke-width="14.4" stroke-linecap="round"/>
+  </g>
+  <!-- Central Crosshair Micro-Ticks -->
+  <g id="iris-reticle">
+    <line x1="308.20" y1="256.00" x2="322.12" y2="256.00" stroke="#6E6B64" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="256.00" y1="308.20" x2="256.00" y2="322.12" stroke="#6E6B64" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="203.80" y1="256.00" x2="189.88" y2="256.00" stroke="#6E6B64" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="256.00" y1="203.80" x2="256.00" y2="189.88" stroke="#6E6B64" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round"/>
+  </g>
+  <!-- Braun Signal Vermilion Optical Iris -->
+  <circle cx="256" cy="256" r="38.28" fill="#D4451A"/>
+</svg>

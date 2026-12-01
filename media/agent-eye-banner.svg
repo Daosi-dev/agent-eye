@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="Agent-Eye — antigravity-human-control · 5-Tier Hybrid Windows and Browser Control">
+  <title>Agent-Eye — 5-Tier Hybrid Windows &amp; Browser Control</title>
+  <defs>
+    <clipPath id="banner-clip">
+      <rect x="1" y="1" width="1198" height="258" rx="14"/>
+    </clipPath>
+    <radialGradient id="paper-glow" cx="50%" cy="40%" r="72%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#D6D0C2" stop-opacity="0.22"/>
+    </radialGradient>
+    <style>
+      .sans-title { font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif; }
+      .mono-tech  { font-family: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, SFMono-Regular, monospace; }
+      .serif-sub  { font-family: 'Instrument Serif', Georgia, 'Times New Roman', serif; }
+    </style>
+  </defs>
+
+  <!-- Self-contained Warm Studio Alabaster specimen frame (crisp in GitHub Light & Dark themes) -->
+  <g clip-path="url(#banner-clip)">
+    <rect x="1" y="1" width="1198" height="258" rx="14" fill="#F4F2EC"/>
+    <rect x="1" y="1" width="1198" height="258" rx="14" fill="url(#paper-glow)"/>
+    <!-- Bottom Braun Signal Vermilion accent edge -->
+    <rect x="0" y="255" width="1200" height="5" fill="#D4451A"/>
+  </g>
+  <rect x="1" y="1" width="1198" height="258" rx="14" fill="none" stroke="#DAD5CA" stroke-width="1.5"/>
+
+  <!-- Whisper-quiet Swiss corner registration marks -->
+  <g stroke="#6E6B64" stroke-opacity="0.48" stroke-width="1">
+    <line x1="16" y1="22" x2="28" y2="22"/><line x1="22" y1="16" x2="22" y2="28"/>
+    <line x1="1172" y1="22" x2="1184" y2="22"/><line x1="1178" y1="16" x2="1178" y2="28"/>
+    <line x1="16" y1="238" x2="28" y2="238"/><line x1="22" y1="232" x2="22" y2="244"/>
+    <line x1="1172" y1="238" x2="1184" y2="238"/><line x1="1178" y1="232" x2="1178" y2="244"/>
+  </g>
+
+  <!-- Top Editorial Running Header -->
+  <text x="48" y="31" class="mono-tech" font-size="11" letter-spacing="1.2">
+    <tspan fill="#D4451A" font-weight="700">00</tspan>
+    <tspan fill="#6E6B64">  /  WINDOWS &amp; BROWSER AGENT ENGINE</tspan>
+  </text>
+  <text x="1152" y="31" text-anchor="end" class="mono-tech" font-size="11" fill="#6E6B64" letter-spacing="1.1">v2.2  ·  &lt;10MS WARM DAEMON  ·  ZERO CURSOR HIJACK</text>
+  <line x1="48" y1="45" x2="1152" y2="45" stroke="#DAD5CA" stroke-width="1"/>
+
+  <!-- Agent-Eye Precision Optical Aperture Emblem (exact geometry from agent-eye-icon.svg) -->
+  <g transform="translate(52, 64) scale(0.1953125)">
+    <circle cx="256" cy="256" r="232.0" fill="#F4F2EC"/>
+    <circle cx="256" cy="256" r="222.49" fill="none" stroke="#141413" stroke-width="19.02"/>
+    <g stroke-linecap="round">
+      <line x1="433.48" y1="256.00" x2="459.00" y2="256.00" stroke="#141413" stroke-width="6.5"/>
+      <line x1="417.74" y1="349.38" x2="431.80" y2="357.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="349.38" y1="417.74" x2="357.50" y2="431.80" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="256.00" y1="433.48" x2="256.00" y2="459.00" stroke="#141413" stroke-width="6.5"/>
+      <line x1="162.62" y1="417.74" x2="154.50" y2="431.80" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="94.26" y1="349.38" x2="80.20" y2="357.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="78.52" y1="256.00" x2="53.00" y2="256.00" stroke="#141413" stroke-width="6.5"/>
+      <line x1="94.26" y1="162.62" x2="80.20" y2="154.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="162.62" y1="94.26" x2="154.50" y2="80.20" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="256.00" y1="78.52" x2="256.00" y2="53.00" stroke="#141413" stroke-width="6.5"/>
+      <line x1="349.38" y1="94.26" x2="357.50" y2="80.20" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+      <line x1="417.74" y1="162.62" x2="431.80" y2="154.50" stroke="#6E6B64" stroke-opacity="0.72" stroke-width="3.7"/>
+    </g>
+    <circle cx="256" cy="256" r="168.20" fill="none" stroke="#6E6B64" stroke-opacity="0.52" stroke-width="3.5"/>
+    <g stroke="#141413" stroke-width="14.4" stroke-linecap="round">
+      <line x1="335.59" y1="264.44" x2="379.05" y2="356.51"/>
+      <line x1="288.49" y1="329.15" x2="230.36" y2="412.84"/>
+      <line x1="208.90" y1="320.72" x2="107.30" y2="312.33"/>
+      <line x1="176.41" y1="247.56" x2="132.95" y2="155.49"/>
+      <line x1="223.51" y1="182.85" x2="281.64" y2="99.16"/>
+      <line x1="303.10" y1="191.28" x2="404.70" y2="199.67"/>
+    </g>
+    <g stroke="#6E6B64" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round">
+      <line x1="308.20" y1="256.00" x2="322.12" y2="256.00"/>
+      <line x1="256.00" y1="308.20" x2="256.00" y2="322.12"/>
+      <line x1="203.80" y1="256.00" x2="189.88" y2="256.00"/>
+      <line x1="256.00" y1="203.80" x2="256.00" y2="189.88"/>
+    </g>
+    <circle cx="256" cy="256" r="38.28" fill="#D4451A"/>
+  </g>
+
+  <!-- Hero Typography Lockup -->
+  <text x="174" y="109" class="sans-title" font-size="48" font-weight="800" fill="#141413" letter-spacing="-1.6">Agent-Eye</text>
+  <!-- Compact matte version tag -->
+  <rect x="424" y="79" width="56" height="25" rx="5" fill="#141413"/>
+  <text x="452" y="96" text-anchor="middle" class="mono-tech" font-size="12" font-weight="700" fill="#F4F2EC" letter-spacing="0.6">v2.2</text>
+
+  <text x="174" y="140" class="sans-title" font-size="16.5" font-weight="500" fill="#141413" letter-spacing="-0.2">
+    <tspan class="mono-tech" font-size="14.5" font-weight="600" fill="#D4451A">antigravity-human-control</tspan>
+    <tspan fill="#6E6B64">  ·  5-Tier Hybrid Windows &amp; Browser Control</tspan>
+  </text>
+  <text x="174" y="165" class="serif-sub" font-size="16.5" font-style="italic" fill="#6E6B64">Native speed. Human precision — Antigravity, Claude Code, Codex &amp; Gemini CLI.</text>
+
+  <!-- Right-side Compact Telemetry Spec Module -->
+  <rect x="938" y="66" width="214" height="98" rx="9" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.2"/>
+  <text x="956" y="88" class="mono-tech" font-size="10" font-weight="700" fill="#D4451A" letter-spacing="0.9">WARM DAEMON BUS</text>
+  <text x="956" y="127" class="sans-title" font-size="30" font-weight="800" fill="#141413" letter-spacing="-1.0">&lt;10ms</text>
+  <circle cx="1074" cy="117" r="4" fill="#1E6B4B"/>
+  <text x="1084" y="121" class="mono-tech" font-size="10.5" font-weight="700" fill="#1E6B4B" letter-spacing="0.5">IPC</text>
+  <line x1="956" y1="138" x2="1134" y2="138" stroke="#EAE6DC" stroke-width="1"/>
+  <text x="956" y="153" class="mono-tech" font-size="10" fill="#6E6B64" letter-spacing="0.4">127.0.0.1 TCP_NODELAY</text>
+
+  <!-- Architectural Divider above Capability Pills -->
+  <line x1="48" y1="184" x2="1152" y2="184" stroke="#DAD5CA" stroke-width="1"/>
+
+  <!-- 6 Clean Capability Pills -->
+  <g class="mono-tech" font-size="11.5" font-weight="600" fill="#141413">
+    <!-- Pill 1 -->
+    <rect x="48" y="199" width="178" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="64" cy="215" r="3.5" fill="#1E6B4B"/>
+    <text x="76" y="219">&lt;10ms Warm Daemon</text>
+
+    <!-- Pill 2 -->
+    <rect x="238" y="199" width="164" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="254" cy="215" r="3.5" fill="#141413"/>
+    <text x="266" y="219">Raw CDP Browser</text>
+
+    <!-- Pill 3 -->
+    <rect x="414" y="199" width="176" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="430" cy="215" r="3.5" fill="#141413"/>
+    <text x="442" y="219">Fast UIA + #32770</text>
+
+    <!-- Pill 4 -->
+    <rect x="602" y="199" width="154" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="618" cy="215" r="3.5" fill="#141413"/>
+    <text x="630" y="219">WinRT GPU OCR</text>
+
+    <!-- Pill 5 -->
+    <rect x="768" y="199" width="208" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="784" cy="215" r="3.5" fill="#D4451A"/>
+    <text x="796" y="219">1000×1000 Vision + NCC</text>
+
+    <!-- Pill 6 -->
+    <rect x="988" y="199" width="164" height="32" rx="6" fill="#FFFFFF" stroke="#DAD5CA" stroke-width="1.1"/>
+    <circle cx="1004" cy="215" r="3.5" fill="#1E6B4B"/>
+    <text x="1016" y="219">UIPI &amp; IME Safe</text>
+  </g>
+</svg>
