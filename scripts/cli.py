@@ -14,9 +14,57 @@ import time
 from typing import Any
 
 _CACHED_INTEGRITY_TAG: str | None = None
+_KERNEL32: Any | None = None
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_RPC_CONNECT_TIMEOUT_S = 0.35
 
 _COMPACT_DROP_KEYS = frozenset({"monitors", "desktop_environment", "cdp_pool", "browsers_installed"})
 _REQUIRED_CORE_KEYS = frozenset({"ok", "tier", "elapsed_ms", "code", "error"})
+
+
+def _get_kernel32() -> Any:
+    global _KERNEL32
+    if _KERNEL32 is None:
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _KERNEL32 = k32
+    return _KERNEL32
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if process `pid` exists and has not exited (<0.1ms via Win32 OpenProcess)."""
+    if not pid or pid <= 0:
+        return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    try:
+        k32 = _get_kernel32()
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            # ERROR_ACCESS_DENIED (5) means process exists at a higher privilege boundary
+            return ctypes.get_last_error() == 5
+        try:
+            code = ctypes.c_ulong(0)
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return int(code.value) == _STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return True
 
 
 def _integrity_tag() -> str:
@@ -54,15 +102,39 @@ def _python_for_daemon() -> str:
     return str(exe)
 
 
-def _read_daemon_info(tag: str | None = None) -> dict[str, Any] | None:
+def _daemon_info_path(tag: str | None = None) -> Path:
     t = tag or _integrity_tag()
-    p = _state_dir() / f"daemon_{t}.json"
+    return _state_dir() / f"daemon_{t}.json"
+
+
+def _read_daemon_info(tag: str | None = None) -> dict[str, Any] | None:
+    p = _daemon_info_path(tag)
     if not p.exists():
         return None
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def _cleanup_stale_daemon_info(tag: str, expected_pid: int | None = None) -> bool:
+    p = _daemon_info_path(tag)
+    if not p.exists():
+        return False
+    if expected_pid is not None:
+        cur = _read_daemon_info(tag)
+        if cur is not None:
+            try:
+                cur_pid = int(cur.get("pid") or 0)
+            except (TypeError, ValueError):
+                cur_pid = 0
+            if cur_pid and cur_pid != int(expected_pid):
+                return False
+    try:
+        p.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
 
 
 def _read_session_key(tag: str | None = None) -> str:
@@ -73,15 +145,33 @@ def _read_session_key(tag: str | None = None) -> str:
     return p.read_text(encoding="utf-8-sig").strip()
 
 
-def _send_rpc(cmd: str, args: dict[str, Any], debug: bool = False, timeout: float = 30.0) -> dict[str, Any]:
+def _send_rpc(
+    cmd: str,
+    args: dict[str, Any],
+    debug: bool = False,
+    timeout: float = 30.0,
+    *,
+    connect_timeout: float = _RPC_CONNECT_TIMEOUT_S,
+) -> dict[str, Any]:
     tag = _integrity_tag()
     info = _read_daemon_info(tag)
     key = _read_session_key(tag)
     if not info or not key:
         raise ConnectionError("Daemon not initialized.")
+    raw_pid = info.get("pid")
+    if raw_pid is not None:
+        try:
+            daemon_pid = int(raw_pid)
+        except (TypeError, ValueError):
+            daemon_pid = 0
+        if daemon_pid > 0 and not _is_pid_alive(daemon_pid):
+            _cleanup_stale_daemon_info(tag, expected_pid=daemon_pid)
+            raise ConnectionError(f"Stale daemon state (PID {daemon_pid} is not running).")
     host = str(info.get("host", "127.0.0.1"))
     port = int(info["port"])
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    eff_connect_timeout = min(float(timeout), float(connect_timeout)) if timeout and timeout > 0 else float(connect_timeout)
+    with socket.create_connection((host, port), timeout=eff_connect_timeout) as sock:
+        sock.settimeout(timeout)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         payload = json.dumps({"key": key, "cmd": cmd, "args": args, "debug": debug}, ensure_ascii=False, separators=(",", ":")) + "\n"
         sock.sendall(payload.encode("utf-8"))

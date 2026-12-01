@@ -12,6 +12,7 @@ from typing import Any, Callable
 import comtypes
 import comtypes.client
 
+from scripts import display_mapper
 from scripts.win32_core import (
     BM_CLICK,
     POINT,
@@ -716,29 +717,79 @@ def _uia_find_by_text(
     return None
 
 
-def _try_invoke_semantic_patterns(el: Any, mod: Any) -> str | None:
+class _InvokeGuard:
+    """Atomic cancel-vs-invoke handshake preventing late background UIA invokes after timeout."""
+
+    __slots__ = ("_lock", "cancelled", "invoke_started")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.cancelled = False
+        self.invoke_started = False
+
+    def try_start_invoke(self) -> bool:
+        with self._lock:
+            if self.cancelled:
+                return False
+            self.invoke_started = True
+            return True
+
+    def clear_invoke_on_error(self) -> None:
+        with self._lock:
+            self.invoke_started = False
+
+    def cancel_on_timeout(self) -> bool:
+        """Atomically cancel future invokes; returns True if an invoke already started."""
+        with self._lock:
+            self.cancelled = True
+            return self.invoke_started
+
+
+def _try_invoke_semantic_patterns(
+    el: Any,
+    mod: Any,
+    invoke_guard: _InvokeGuard | None = None,
+) -> str | None:
     """Invoke UIA Invoke/Toggle/SelectionItem pattern silently in background; returns pattern name or None."""
     for pat_id, method_name in (
         (UIA_INVOKE_PATTERN_ID, "Invoke"),
         (UIA_TOGGLE_PATTERN_ID, "Toggle"),
         (UIA_SELECTION_ITEM_PATTERN_ID, "Select"),
     ):
+        if invoke_guard is not None and invoke_guard.cancelled:
+            return None
         try:
             unk = el.GetCurrentPattern(pat_id)
             if unk:
                 if pat_id == UIA_INVOKE_PATTERN_ID:
-                    unk.QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+                    pat = unk.QueryInterface(mod.IUIAutomationInvokePattern)
+                    if invoke_guard is not None and not invoke_guard.try_start_invoke():
+                        return None
+                    pat.Invoke()
                 elif pat_id == UIA_TOGGLE_PATTERN_ID:
-                    unk.QueryInterface(mod.IUIAutomationTogglePattern).Toggle()
+                    pat = unk.QueryInterface(mod.IUIAutomationTogglePattern)
+                    if invoke_guard is not None and not invoke_guard.try_start_invoke():
+                        return None
+                    pat.Toggle()
                 else:
-                    unk.QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
+                    pat = unk.QueryInterface(mod.IUIAutomationSelectionItemPattern)
+                    if invoke_guard is not None and not invoke_guard.try_start_invoke():
+                        return None
+                    pat.Select()
                 return method_name
         except Exception:
+            if invoke_guard is not None:
+                invoke_guard.clear_invoke_on_error()
             continue
     return None
 
 
-def _click_uia_sync(hwnd: int, text: str, deadline: float | None = None) -> dict[str, Any]:
+def _click_uia_sync(
+    hwnd: int,
+    text: str,
+    deadline: float | None = None,
+    invoke_guard: _InvokeGuard | None = None,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     uia, mod = _ensure_uia_client()
     root = uia.ElementFromHandle(hwnd) if hwnd else uia.GetRootElement()
@@ -750,7 +801,15 @@ def _click_uia_sync(hwnd: int, text: str, deadline: float | None = None) -> dict
         return {"ok": False, "code": "UIA_NOT_FOUND", "error": f"UIA element '{text}' not found."}
 
     bounds = _get_element_bounds(el)
-    method_name = _try_invoke_semantic_patterns(el, mod)
+    if invoke_guard is not None and invoke_guard.cancelled:
+        return {
+            "ok": False,
+            "code": "UIA_TIMEOUT",
+            "tier": "tier2_uia",
+            "invoke_in_flight": False,
+            "error": "UIA click cancelled after timeout before invoke.",
+        }
+    method_name = _try_invoke_semantic_patterns(el, mod, invoke_guard=invoke_guard)
     if method_name:
         return {
             "ok": True,
@@ -759,6 +818,14 @@ def _click_uia_sync(hwnd: int, text: str, deadline: float | None = None) -> dict
             "pattern": method_name,
             "bounds": list(bounds) if bounds else None,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+    if invoke_guard is not None and invoke_guard.cancelled:
+        return {
+            "ok": False,
+            "code": "UIA_TIMEOUT",
+            "tier": "tier2_uia",
+            "invoke_in_flight": False,
+            "error": "UIA click cancelled after timeout before invoke.",
         }
 
     if bounds is None:
@@ -773,7 +840,11 @@ def _click_uia_sync(hwnd: int, text: str, deadline: float | None = None) -> dict
     }
 
 
-def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str, Any]:
+def _click_uia_ref_sync(
+    entry: dict[str, Any],
+    live_el: Any | None,
+    invoke_guard: _InvokeGuard | None = None,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     ref = str(entry.get("ref", ""))
     hwnd = int(entry.get("hwnd") or 0)
@@ -787,7 +858,7 @@ def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str,
 
     # Try semantic pattern on cached live element first (single COM RPC, <1ms)
     if el is not None:
-        method_name = _try_invoke_semantic_patterns(el, mod)
+        method_name = _try_invoke_semantic_patterns(el, mod, invoke_guard=invoke_guard)
         if method_name:
             fresh_bounds = _get_element_bounds(el) or (tuple(rect) if len(rect) == 4 else None)
             return {
@@ -803,6 +874,15 @@ def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str,
                 "monitor": monitor,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
+        if invoke_guard is not None and invoke_guard.cancelled:
+            return {
+                "ok": False,
+                "code": "UIA_TIMEOUT",
+                "tier": "tier2_uia",
+                "ref": ref,
+                "invoke_in_flight": False,
+                "error": "UIA ref click cancelled after timeout before invoke.",
+            }
 
     # Re-acquire element fast via ElementFromPoint at cached center_phys if live_el was missing/stale
     if len(center_phys) == 2:
@@ -817,7 +897,7 @@ def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str,
                 except Exception:
                     pass
                 if not expected_name or not cand_name or expected_name == cand_name:
-                    method_name = _try_invoke_semantic_patterns(cand, mod)
+                    method_name = _try_invoke_semantic_patterns(cand, mod, invoke_guard=invoke_guard)
                     if method_name:
                         fresh_bounds = _get_element_bounds(cand) or (tuple(rect) if len(rect) == 4 else None)
                         return {
@@ -832,6 +912,15 @@ def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str,
                             "norm_xy": norm_xy,
                             "monitor": monitor,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        }
+                    if invoke_guard is not None and invoke_guard.cancelled:
+                        return {
+                            "ok": False,
+                            "code": "UIA_TIMEOUT",
+                            "tier": "tier2_uia",
+                            "ref": ref,
+                            "invoke_in_flight": False,
+                            "error": "UIA ref click cancelled after timeout before invoke.",
                         }
         except Exception:
             pass
@@ -1010,6 +1099,7 @@ def _run_with_deadline(
     *args: Any,
     timeout_ms: int = 80,
     partial_rescue: Callable[[], dict[str, Any] | None] | None = None,
+    invoke_guard: _InvokeGuard | None = None,
 ) -> dict[str, Any]:
     with _POOL_LOCK:
         pool = _UIA_EXECUTOR
@@ -1025,11 +1115,21 @@ def _run_with_deadline(
             rescued = partial_rescue()
             if rescued is not None:
                 return rescued
-        return {
+        payload: dict[str, Any] = {
             "ok": False,
             "code": "UIA_TIMEOUT",
+            "tier": "tier2_uia",
             "error": f"UIA operation exceeded {timeout_ms}ms circuit breaker.",
         }
+        if invoke_guard is not None:
+            in_flight = invoke_guard.cancel_on_timeout()
+            payload["invoke_in_flight"] = in_flight
+            if in_flight:
+                payload["error"] = (
+                    f"UIA invoke exceeded {timeout_ms}ms circuit breaker while already in flight; "
+                    "skipping physical retry to prevent double-click."
+                )
+        return payload
     except Exception as exc:
         return {"ok": False, "code": "UIA_ERROR", "error": str(exc)}
 
@@ -1046,7 +1146,16 @@ def click_uia(
         if not uipi["allowed"]:
             return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
     soft_deadline = time.perf_counter() + max(0.02, (timeout_ms * 0.85) / 1000.0)
-    return _run_with_deadline(_click_uia_sync, target_hwnd, text, soft_deadline, timeout_ms=timeout_ms)
+    invoke_guard = _InvokeGuard()
+    return _run_with_deadline(
+        _click_uia_sync,
+        target_hwnd,
+        text,
+        soft_deadline,
+        invoke_guard,
+        timeout_ms=timeout_ms,
+        invoke_guard=invoke_guard,
+    )
 
 
 def click_uia_ref(ref: str, timeout_ms: int = 250) -> dict[str, Any]:
@@ -1064,7 +1173,18 @@ def click_uia_ref(ref: str, timeout_ms: int = 250) -> dict[str, Any]:
         uipi = check_uipi_access(hwnd)
         if not uipi["allowed"]:
             return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
-    return _run_with_deadline(_click_uia_ref_sync, entry, live_el, timeout_ms=timeout_ms)
+    invoke_guard = _InvokeGuard()
+    res = _run_with_deadline(
+        _click_uia_ref_sync,
+        entry,
+        live_el,
+        invoke_guard,
+        timeout_ms=timeout_ms,
+        invoke_guard=invoke_guard,
+    )
+    if "ref" not in res:
+        res["ref"] = ref
+    return res
 
 
 def type_uia(
@@ -1091,11 +1211,9 @@ def _snapshot_uia_tree_sync(
     cancel_event: threading.Event | None = None,
     cache_generation: int | None = None,
 ) -> dict[str, Any]:
-    from scripts.display_mapper import list_monitors, physical_to_norm
-
     t0 = time.perf_counter()
     # Hoist monitor enumeration ONCE outside the node traversal loop
-    monitors = list_monitors()
+    monitors = display_mapper.list_monitors()
 
     uia, mod = _ensure_uia_client()
     cache_req = _build_cache_request(uia, mod)
@@ -1183,7 +1301,7 @@ def _snapshot_uia_tree_sync(
             if should_collect and bounds is not None and len(elements) < max_elements:
                 cx = (bounds[0] + bounds[2]) // 2
                 cy = (bounds[1] + bounds[3]) // 2
-                nx, ny, mon_idx = physical_to_norm(cx, cy, monitors=monitors)
+                nx, ny, mon_idx = display_mapper.physical_to_norm(cx, cy, monitors=monitors)
                 ref_id = f"e{len(elements) + 1}"
                 item: dict[str, Any] = {
                     "ref": ref_id,
@@ -1244,7 +1362,7 @@ def _snapshot_uia_tree_sync(
 def snapshot_uia_tree(
     title: str | None = None,
     max_elements: int = 80,
-    timeout_ms: int = 600,
+    timeout_ms: int = DEFAULT_UIA_TRANSACTION_TIMEOUT_MS,
     hwnd: int | None = None,
     max_depth: int = 8,
     interactive_only: bool = True,

@@ -238,7 +238,7 @@ class FallbackRouter:
             if res_ref.get("ok"):
                 self._hud(debug, {"tier": f"TIER 2: UIA REF {ref} | {res_ref.get('elapsed_ms', 0)}ms"})
                 return res_ref
-            if res_ref.get("code") in ("ELEVATION_REQUIRED", "REF_NOT_FOUND"):
+            if res_ref.get("code") in ("ELEVATION_REQUIRED", "REF_NOT_FOUND", "UIA_TIMEOUT"):
                 return res_ref
             if res_ref.get("code") == "UIA_NO_PATTERN_HAS_BOUNDS" and res_ref.get("center_phys"):
                 cx, cy = res_ref["center_phys"]
@@ -443,6 +443,8 @@ class FallbackRouter:
                 timeout_ms=200,
             )
             if res2.get("code") == "ELEVATION_REQUIRED":
+                return res2
+            if res2.get("code") == "UIA_TIMEOUT" and res2.get("invoke_in_flight", True):
                 return res2
             if res2.get("ok"):
                 self._hud(debug, {"tier": f"TIER 2: WINDOWS UIA | {res2.get('elapsed_ms', 0)}ms"})

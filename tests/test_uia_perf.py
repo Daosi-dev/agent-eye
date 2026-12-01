@@ -673,3 +673,301 @@ def test_warm_ocr_worker_returns_bool() -> None:
         assert tier25_ocr.warm_ocr_worker() is True
     with patch.object(tier25_ocr._WORKER, "get_info", side_effect=RuntimeError("boom")):
         assert tier25_ocr.warm_ocr_worker() is False
+
+
+# ---------------------------------------------------------------------------
+# 8. Pre-Release Polish Regressions (UIA_TIMEOUT Double-Click Guard,
+#    Hoisted display_mapper & 1200ms Snapshot Default, Stale Daemon Recovery)
+# ---------------------------------------------------------------------------
+
+def test_click_uia_ref_timeout_does_not_double_click_via_vision() -> None:
+    from scripts.fallback_router import FallbackRouter
+
+    invoked_started = threading.Event()
+    release_invoke = threading.Event()
+    invoke_count = 0
+
+    def _slow_invoke() -> None:
+        nonlocal invoke_count
+        invoke_count += 1
+        invoked_started.set()
+        release_invoke.wait(timeout=0.5)
+
+    slow_btn = _FakeUiaElement(
+        name="ModalAction",
+        control_type=50000,
+        rect=(100, 100, 220, 140),
+        invoke_cb=_slow_invoke,
+    )
+    tier2_uia.UIA_REF_CACHE.clear()
+    tier2_uia.UIA_REF_CACHE.set(
+        "e1",
+        {
+            "ref": "e1",
+            "hwnd": 777,
+            "name": "ModalAction",
+            "role": "Button",
+            "rect": [100, 100, 220, 140],
+            "center_phys": [160, 120],
+            "norm_xy": [83.3, 111.1],
+            "monitor": 0,
+        },
+        element=slow_btn,
+        ttl_s=60.0,
+    )
+
+    fake_uia = _FakeUiaClient(slow_btn)
+    router = FallbackRouter()
+    try:
+        with (
+            patch("scripts.engines.tier2_uia._ensure_uia_client", return_value=(fake_uia, _FAKE_MOD)),
+            patch("scripts.engines.tier2_uia.check_uipi_access", return_value={"allowed": True}),
+            patch("scripts.engines.tier3_vision.click_vision_physical") as mock_phys,
+        ):
+            # Direct click_uia_ref returns UIA_TIMEOUT with invoke_in_flight=True
+            res_direct = tier2_uia.click_uia_ref("e1", timeout_ms=40)
+            assert res_direct["ok"] is False
+            assert res_direct["code"] == "UIA_TIMEOUT"
+            assert res_direct["invoke_in_flight"] is True
+            assert res_direct["ref"] == "e1"
+            assert invoked_started.is_set()
+            assert invoke_count == 1
+            release_invoke.set()
+
+            # Through FallbackRouter.click(ref="e1"): MUST NOT fall through to physical Vision click
+            with patch("scripts.engines.tier2_uia.click_uia_ref", return_value=res_direct):
+                res_router = router.click({"ref": "e1"})
+                assert res_router["ok"] is False
+                assert res_router["code"] == "UIA_TIMEOUT"
+                mock_phys.assert_not_called()
+
+            # Even a bare UIA_TIMEOUT (without invoke_in_flight key) must NOT double-click
+            with patch(
+                "scripts.engines.tier2_uia.click_uia_ref",
+                return_value={"ok": False, "code": "UIA_TIMEOUT", "error": "timed out"},
+            ):
+                res_bare = router.click({"ref": "e1"})
+                assert res_bare["ok"] is False
+                assert res_bare["code"] == "UIA_TIMEOUT"
+                mock_phys.assert_not_called()
+    finally:
+        release_invoke.set()
+
+
+def test_click_uia_text_timeout_guards_in_flight_invoke_and_allows_pre_invoke_ocr_fallback() -> None:
+    from scripts.fallback_router import FallbackRouter
+
+    fake_win = {"hwnd": 888, "title": "WinForms Demo", "process_name": "demo.exe", "class_name": "WindowsForms10"}
+    router = FallbackRouter()
+
+    # Case A: Invoke() is already in flight when UIA_TIMEOUT trips -> NO OCR/Vision fallback, NO false UIA miss
+    release_invoke = threading.Event()
+    invoke_hits = 0
+
+    def _blocking_invoke() -> None:
+        nonlocal invoke_hits
+        invoke_hits += 1
+        release_invoke.wait(timeout=0.5)
+
+    btn = _FakeUiaElement(name="Submit", control_type=50000, rect=(50, 50, 150, 90), invoke_cb=_blocking_invoke)
+    root = _FakeUiaElement(name="Form", control_type=50032, rect=(0, 0, 600, 400), children=[btn])
+    fake_uia = _FakeUiaClient(root)
+
+    try:
+        with (
+            patch("scripts.engines.tier2_uia._ensure_uia_client", return_value=(fake_uia, _FAKE_MOD)),
+            patch("scripts.engines.tier2_uia.check_uipi_access", return_value={"allowed": True}),
+        ):
+            r_in_flight = tier2_uia.click_uia("Submit", hwnd=888, timeout_ms=40)
+            assert r_in_flight["ok"] is False
+            assert r_in_flight["code"] == "UIA_TIMEOUT"
+            assert r_in_flight["invoke_in_flight"] is True
+            assert invoke_hits == 1
+    finally:
+        release_invoke.set()
+
+    with (
+        patch.object(router, "_resolve_target", return_value=fake_win),
+        patch("scripts.fallback_router.check_uipi_access", return_value={"allowed": True}),
+        patch("scripts.engines.tier2_uia.click_uia", return_value=r_in_flight),
+        patch("scripts.engines.tier25_ocr.find_text_on_screen") as mock_ocr,
+        patch("scripts.engines.tier3_vision.click_vision_physical") as mock_phys,
+    ):
+        res_guard = router.click({"text": "Submit"})
+        assert res_guard["ok"] is False
+        assert res_guard["code"] == "UIA_TIMEOUT"
+        assert res_guard["invoke_in_flight"] is True
+        mock_ocr.assert_not_called()
+        mock_phys.assert_not_called()
+        assert router.cache.get(fake_win).uia_failures == 0
+
+    # Case B: UIA_TIMEOUT happens BEFORE invoke (hung search) -> guard cancels late invoke, OCR fallback runs safely
+    late_invokes = 0
+    slow_btn = _FakeUiaElement(
+        name="DelayedTarget",
+        control_type=50000,
+        rect=(50, 50, 150, 90),
+        invoke_cb=lambda: None,
+    )
+
+    def _should_never_invoke() -> None:
+        nonlocal late_invokes
+        late_invokes += 1
+
+    slow_btn._invoke_cb = _should_never_invoke
+    slow_root = _FakeUiaElement(
+        name="HungForm",
+        control_type=50032,
+        rect=(0, 0, 600, 400),
+        delay_s=0.12,
+        children=[slow_btn],
+    )
+    slow_uia = _FakeUiaClient(slow_root)
+    with (
+        patch("scripts.engines.tier2_uia._ensure_uia_client", return_value=(slow_uia, _FAKE_MOD)),
+        patch("scripts.engines.tier2_uia.check_uipi_access", return_value={"allowed": True}),
+    ):
+        r_pre_invoke = tier2_uia.click_uia("DelayedTarget", hwnd=888, timeout_ms=30)
+        assert r_pre_invoke["ok"] is False
+        assert r_pre_invoke["code"] == "UIA_TIMEOUT"
+        assert r_pre_invoke["invoke_in_flight"] is False
+    # Wait for background search thread to finish and confirm _InvokeGuard blocked late Invoke()
+    time.sleep(0.15)
+    assert late_invokes == 0
+
+    with (
+        patch.object(router, "_resolve_target", return_value=fake_win),
+        patch("scripts.fallback_router.check_uipi_access", return_value={"allowed": True}),
+        patch("scripts.engines.tier2_uia.click_uia", return_value=r_pre_invoke),
+        patch(
+            "scripts.engines.tier25_ocr.find_text_on_screen",
+            return_value={"ok": True, "center_phys": [100, 70], "matched_text": "DelayedTarget", "elapsed_ms": 12.0, "lines": ["DelayedTarget"]},
+        ) as mock_ocr,
+        patch(
+            "scripts.engines.tier3_vision.click_vision_physical",
+            return_value={"ok": True, "tier": "tier3_vision", "phys_xy": [100, 70]},
+        ) as mock_phys,
+    ):
+        res_fb = router.click({"text": "DelayedTarget"})
+        assert res_fb["ok"] is True
+        assert res_fb["located_by"] == "tier25_ocr"
+        mock_ocr.assert_called_once()
+        mock_phys.assert_called_once()
+
+
+def test_snapshot_uia_tree_hoists_display_mapper_and_defaults_to_1200ms() -> None:
+    import inspect
+
+    sig = inspect.signature(tier2_uia.snapshot_uia_tree)
+    assert sig.parameters["timeout_ms"].default == 1200
+    assert sig.parameters["timeout_ms"].default == tier2_uia.DEFAULT_UIA_TRANSACTION_TIMEOUT_MS
+    assert tier2_uia.display_mapper is display_mapper
+    src = inspect.getsource(tier2_uia._snapshot_uia_tree_sync)
+    assert "from scripts.display_mapper import" not in src
+
+
+def test_cli_stale_daemon_dead_pid_cleans_up_immediately_without_tcp_wait(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from scripts import cli
+
+    monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "_CACHED_INTEGRITY_TAG", "medium")
+    (tmp_path / "session_medium.key").write_text("k" * 64, encoding="utf-8")
+    daemon_file = tmp_path / "daemon_medium.json"
+    daemon_file.write_text(
+        json.dumps({"host": "127.0.0.1", "port": 59991, "pid": 999999}),
+        encoding="utf-8",
+    )
+
+    with (
+        patch("scripts.cli._is_pid_alive", return_value=False) as mock_alive,
+        patch("socket.create_connection", side_effect=AssertionError("Must not attempt TCP connect to dead PID")),
+    ):
+        t0 = time.perf_counter()
+        st = cli._handle_daemon_cmd("status")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert st == {"ok": True, "running": False}
+        assert elapsed_ms < 100.0
+        mock_alive.assert_called_once_with(999999)
+        assert not daemon_file.exists()
+
+    # Recreate stale file and verify `daemon stop` also cleans up cleanly without TCP connect
+    daemon_file.write_text(
+        json.dumps({"host": "127.0.0.1", "port": 59991, "pid": 999998}),
+        encoding="utf-8",
+    )
+    with (
+        patch("scripts.cli._is_pid_alive", return_value=False),
+        patch("socket.create_connection", side_effect=AssertionError("Must not attempt TCP connect to dead PID")),
+    ):
+        stop_res = cli._handle_daemon_cmd("stop")
+        assert stop_res["ok"] is True
+        assert not daemon_file.exists()
+
+
+def test_cli_send_rpc_uses_short_connect_timeout_and_restores_read_timeout(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import os
+    import socket
+    from scripts import cli
+
+    monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "_CACHED_INTEGRITY_TAG", "medium")
+    (tmp_path / "session_medium.key").write_text("s" * 64, encoding="utf-8")
+
+    # 1. Verify connect uses short timeout (0.35s) and immediately restores full RPC read timeout (30.0s)
+    recorded_connect_timeouts: list[float] = []
+    recorded_sock_timeouts: list[float] = []
+
+    class _FakeSock:
+        def __enter__(self) -> "_FakeSock":
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+        def settimeout(self, val: float) -> None:
+            recorded_sock_timeouts.append(val)
+
+        def setsockopt(self, *_args: Any) -> None:
+            return None
+
+        def sendall(self, _data: bytes) -> None:
+            return None
+
+        def recv(self, _n: int) -> bytes:
+            return b'{"ok":true,"pong":1}\n'
+
+    daemon_file = tmp_path / "daemon_medium.json"
+    daemon_file.write_text(
+        json.dumps({"host": "127.0.0.1", "port": 55123, "pid": os.getpid()}),
+        encoding="utf-8",
+    )
+
+    def _fake_create_conn(_addr: tuple[str, int], timeout: float = 0.0) -> _FakeSock:
+        recorded_connect_timeouts.append(timeout)
+        return _FakeSock()
+
+    with patch("socket.create_connection", side_effect=_fake_create_conn):
+        resp = cli._send_rpc("ping", {}, timeout=30.0)
+        assert resp == {"ok": True, "pong": 1}
+        assert recorded_connect_timeouts == [cli._RPC_CONNECT_TIMEOUT_S]
+        assert recorded_sock_timeouts == [30.0]
+
+    # 2. Live PID + genuinely closed loopback port aborts in <=0.75s instead of ~2s Windows TCP refusal wait
+    tmp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tmp_sock.bind(("127.0.0.1", 0))
+    closed_port = tmp_sock.getsockname()[1]
+    tmp_sock.close()
+
+    daemon_file.write_text(
+        json.dumps({"host": "127.0.0.1", "port": closed_port, "pid": os.getpid()}),
+        encoding="utf-8",
+    )
+    t0 = time.perf_counter()
+    try:
+        cli._send_rpc("ping", {}, timeout=5.0)
+        raise AssertionError("Expected OSError/TimeoutError on closed port")
+    except OSError:
+        elapsed_s = time.perf_counter() - t0
+        assert elapsed_s < 0.85, f"Expected fast connect abort (<0.85s), took {elapsed_s:.2f}s"
