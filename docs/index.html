@@ -1,0 +1,1378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent-Eye (antigravity-human-control) — 60fps Launch Film &amp; 5-Tier Windows Automation Skill</title>
+  <meta name="description" content="High-speed, hybrid 5-tier Windows desktop &amp; browser automation skill for Antigravity, Claude Code, Codex CLI, and Gemini CLI. Watch the 60fps stereo launch film directly in your browser.">
+  <meta name="keywords" content="agent-eye, antigravity-human-control, windows automation, ai agent skill, computer use, cdp, uia, winrt ocr, bezier drag, antigravity, claude code, codex cli, gemini cli">
+  <meta name="author" content="Daosi-dev">
+  <meta name="theme-color" content="#F8F7F4">
+  <link rel="canonical" href="https://daosi-dev.github.io/agent-eye/">
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Agent-Eye">
+  <meta property="og:url" content="https://daosi-dev.github.io/agent-eye/">
+  <meta property="og:title" content="Agent-Eye — Native Speed. Human Precision.">
+  <meta property="og:description" content="5-Tier Hybrid Windows Desktop &amp; Browser Control Skill with Warm Daemon (&lt;10ms IPC), Raw CDP, Fast UIA, WinRT OCR, and Outer-Ruler 1000×1000 Vision.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-social.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Agent-Eye — 5-Tier Hybrid Windows &amp; Browser Control Skill">
+  <meta property="og:video" content="https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4">
+  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video:width" content="1920">
+  <meta property="og:video:height" content="1080">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Agent-Eye (antigravity-human-control) — 60fps Launch Film">
+  <meta name="twitter:description" content="5-Tier Hybrid Windows &amp; Browser Automation Skill for AI Agents. Stream the 60fps stereo launch film and install in one command.">
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-social.png">
+
+  <!-- Inline Optical Aperture Favicon -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23F8F7F4'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23111318' stroke-width='2.6'/%3E%3Ccircle cx='32' cy='32' r='15.5' fill='none' stroke='%236E6B64' stroke-width='1.1' opacity='0.6'/%3E%3Cg stroke='%23111318' stroke-width='2' stroke-linecap='round'%3E%3Cline x1='39.5' y1='32' x2='44.5' y2='40.2'/%3E%3Cline x1='35.7' y1='38.5' x2='27.1' y2='46.4'/%3E%3Cline x1='28.3' y1='38.5' x2='17.6' y2='36.4'/%3E%3Cline x1='24.5' y1='32' x2='19.5' y2='23.8'/%3E%3Cline x1='28.3' y1='25.5' x2='36.9' y2='17.6'/%3E%3Cline x1='35.7' y1='25.5' x2='46.4' y2='27.6'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='4.2' fill='%23D4451A'/%3E%3C/svg%3E">
+
+  <!-- Editorial Typography (Progressive Enhancement with System Fallbacks) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Agent-Eye",
+        "alternateName": "antigravity-human-control",
+        "description": "High-speed, hybrid 5-tier Windows desktop and browser automation skill featuring a persistent warm daemon (<10ms IPC), Raw CDP, UIA accessibility tree, WinRT OCR, Outer-Ruler 1000x1000 Vision, and atomic Unicode clipboard injection.",
+        "url": "https://daosi-dev.github.io/agent-eye/",
+        "codeRepository": "https://github.com/Daosi-dev/agent-eye",
+        "operatingSystem": "Windows 10, Windows 11",
+        "applicationCategory": "DeveloperApplication",
+        "softwareVersion": "2.1.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "image": "https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-social.png",
+        "author": {
+          "@type": "Person",
+          "name": "Daosi-dev",
+          "url": "https://github.com/Daosi-dev"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "VideoObject",
+        "name": "Agent-Eye (antigravity-human-control) — 60fps Stereo Launch Film",
+        "description": "32-second 1080p 60fps Swiss Editorial motion graphics launch film rendered natively with Google Skia C++ and 48kHz SciPy stereo DSP.",
+        "thumbnailUrl": "https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-poster-opt.jpg",
+        "contentUrl": "https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4",
+        "embedUrl": "https://daosi-dev.github.io/agent-eye/#launch-film",
+        "duration": "PT32S",
+        "encodingFormat": "video/mp4",
+        "width": 1920,
+        "height": 1080
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --paper: #F8F7F4;
+      --alabaster: #F2EFE8;
+      --surface: #FFFFFF;
+      --ink: #111318;
+      --ink-soft: #2E3138;
+      --graphite: #65635C;
+      --rule: #DAD5CA;
+      --rule-strong: #C5BFB1;
+      --matte-dark: #18191D;
+      --dark-edge: #2D2F36;
+      --vermilion: #D4451A;
+      --vermilion-soft: rgba(212, 69, 26, 0.09);
+      --sage: #1E6B4B;
+      --sage-soft: rgba(30, 107, 75, 0.10);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+      --radius-sm: 6px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.05), 0 12px 32px -12px rgba(17, 19, 24, 0.12);
+      --shadow-video: 0 2px 6px rgba(17, 19, 24, 0.08), 0 24px 60px -18px rgba(17, 19, 24, 0.22);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--paper);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--paper);
+      background-image:
+        radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.7) 0%, rgba(242, 239, 232, 0.45) 75%);
+      color: var(--ink);
+      line-height: 1.55;
+      min-height: 100vh;
+      position: relative;
+    }
+
+    /* Subtle studio corner registration marks */
+    .reg-mark {
+      position: fixed;
+      width: 15px;
+      height: 15px;
+      pointer-events: none;
+      z-index: 40;
+      opacity: 0.35;
+    }
+    .reg-mark::before,
+    .reg-mark::after {
+      content: "";
+      position: absolute;
+      background: var(--graphite);
+    }
+    .reg-mark::before {
+      left: 7px;
+      top: 0;
+      width: 1px;
+      height: 15px;
+    }
+    .reg-mark::after {
+      top: 7px;
+      left: 0;
+      width: 15px;
+      height: 1px;
+    }
+    .reg-tl { top: 16px; left: 16px; }
+    .reg-tr { top: 16px; right: 16px; }
+    .reg-bl { bottom: 16px; left: 16px; }
+    .reg-br { bottom: 16px; right: 16px; }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Running Editorial Chrome */
+    .topbar {
+      border-bottom: 1px solid var(--rule);
+      background: rgba(248, 247, 244, 0.88);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      flex-wrap: wrap;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      text-decoration: none;
+      color: var(--ink);
+    }
+
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 0.96rem;
+      letter-spacing: -0.025em;
+    }
+
+    .brand-sep {
+      color: var(--rule-strong);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+    }
+
+    .brand-meta {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--graphite);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .nav-link {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.04em;
+      color: var(--ink-soft);
+      text-decoration: none;
+      padding: 6px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .nav-link:hover {
+      background: var(--surface);
+      border-color: var(--rule);
+      color: var(--ink);
+    }
+
+    .nav-link.primary {
+      background: var(--matte-dark);
+      color: #F8F7F4;
+      border-color: var(--matte-dark);
+    }
+
+    .nav-link.primary:hover {
+      background: #272930;
+      color: #FFFFFF;
+    }
+
+    /* Hero Header */
+    .hero {
+      padding: 46px 0 28px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--graphite);
+      margin-bottom: 16px;
+    }
+
+    .eyebrow-num {
+      color: var(--vermilion);
+      font-weight: 600;
+    }
+
+    .hero-lockup {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .hero-aperture {
+      width: 52px;
+      height: 52px;
+      flex-shrink: 0;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(2rem, 4.6vw, 3.35rem);
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      line-height: 1.08;
+      color: var(--ink);
+    }
+
+    .hero-subtitle {
+      margin: 10px auto 0;
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: clamp(1.45rem, 2.8vw, 2.05rem);
+      font-weight: 400;
+      color: var(--graphite);
+      line-height: 1.2;
+    }
+
+    .hero-desc {
+      max-width: 720px;
+      margin: 16px auto 0;
+      font-size: 0.98rem;
+      color: var(--ink-soft);
+    }
+
+    /* Supported Agents Hairline Strip (Matches Launch Poster) */
+    .agents-strip {
+      max-width: 760px;
+      margin: 26px auto 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-top: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .agent-item {
+      padding: 12px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      color: var(--ink);
+      border-right: 1px solid var(--rule);
+    }
+
+    .agent-item:last-child {
+      border-right: none;
+    }
+
+    .agent-dot {
+      width: 5px;
+      height: 5px;
+      background: var(--vermilion);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .agent-idx {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--graphite);
+    }
+
+    /* Video Cinema Stage */
+    .cinema-section {
+      padding: 16px 0 44px;
+    }
+
+    .cinema-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-video);
+      overflow: hidden;
+    }
+
+    .cinema-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--rule);
+      background: var(--paper);
+      flex-wrap: wrap;
+    }
+
+    .cinema-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .live-pip {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--vermilion);
+      display: inline-block;
+    }
+
+    .cinema-specs {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      color: var(--graphite);
+    }
+
+    .video-stage {
+      position: relative;
+      background: #141413;
+      aspect-ratio: 16 / 9;
+      width: 100%;
+    }
+
+    .video-stage video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+      background: #141413;
+    }
+
+    .video-error-banner {
+      display: none;
+      padding: 14px 18px;
+      background: var(--vermilion-soft);
+      border-top: 1px solid rgba(212, 69, 26, 0.25);
+      font-size: 0.86rem;
+      color: var(--ink);
+    }
+
+    .video-error-banner.visible {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Interactive Chapter Strip */
+    .chapters-bar {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      border-top: 1px solid var(--rule);
+      background: var(--paper);
+    }
+
+    .chapter-btn {
+      appearance: none;
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--rule);
+      padding: 12px 12px 13px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      position: relative;
+      font-family: var(--font-sans);
+    }
+
+    .chapter-btn:last-child {
+      border-right: none;
+    }
+
+    .chapter-btn:hover {
+      background: var(--surface);
+    }
+
+    .chapter-btn.active {
+      background: var(--surface);
+    }
+
+    .chapter-btn.active::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--vermilion);
+    }
+
+    .chapter-time {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      letter-spacing: 0.06em;
+      color: var(--vermilion);
+      font-weight: 600;
+      margin-bottom: 3px;
+    }
+
+    .chapter-title {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .cinema-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--rule);
+      background: var(--surface);
+      flex-wrap: wrap;
+    }
+
+    .cinema-note {
+      font-size: 0.82rem;
+      color: var(--graphite);
+    }
+
+    .cinema-note strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .cinema-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-subtle {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      font-weight: 500;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 6px 11px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-subtle:hover {
+      background: var(--alabaster);
+      border-color: var(--rule-strong);
+    }
+
+    /* Section Framing */
+    .section {
+      padding: 36px 0;
+      border-top: 1px solid var(--rule);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+
+    .section-index {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.10em;
+      text-transform: uppercase;
+      color: var(--graphite);
+    }
+
+    .section-index span {
+      color: var(--vermilion);
+      font-weight: 600;
+    }
+
+    .section h2 {
+      margin: 4px 0 0;
+      font-size: clamp(1.35rem, 2.4vw, 1.85rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .section-sub {
+      font-size: 0.9rem;
+      color: var(--graphite);
+      max-width: 520px;
+      margin: 0;
+    }
+
+    /* One-Click Install Terminal Block */
+    .install-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .terminal-card {
+      background: var(--matte-dark);
+      color: #F4F2EC;
+      border: 1px solid var(--dark-edge);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .terminal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--dark-edge);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
+      color: #A9A69D;
+    }
+
+    .terminal-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: #7ED4AE;
+    }
+
+    .terminal-body {
+      padding: 20px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .cmd-line {
+      font-family: var(--font-mono);
+      font-size: 0.79rem;
+      color: #FFFFFF;
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: thin;
+      line-height: 1.5;
+      min-width: 0;
+      flex: 1;
+      padding-bottom: 2px;
+    }
+
+    .cmd-prompt {
+      color: var(--vermilion);
+      user-select: none;
+      margin-right: 8px;
+    }
+
+    .copy-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: #F8F7F4;
+      color: var(--ink);
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 9px 14px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+    }
+
+    .copy-btn:hover {
+      background: #FFFFFF;
+    }
+
+    .copy-btn:active {
+      transform: translateY(1px);
+    }
+
+    .copy-btn.copied {
+      background: var(--sage);
+      color: #FFFFFF;
+    }
+
+    .terminal-foot {
+      padding: 11px 16px;
+      border-top: 1px solid var(--dark-edge);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: #9E9B92;
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .install-notes {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .install-notes h3 {
+      margin: 0 0 10px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .install-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 9px;
+      font-size: 0.85rem;
+      color: var(--ink-soft);
+    }
+
+    .install-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+    }
+
+    .install-list .check {
+      color: var(--sage);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    /* 5-Tier Capability Table / Cards */
+    .tiers-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 14px;
+    }
+
+    .tier-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      padding: 18px 16px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .tier-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .tier-tag {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--vermilion);
+      background: var(--vermilion-soft);
+      padding: 3px 7px;
+      border-radius: 4px;
+    }
+
+    .tier-latency {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--sage);
+    }
+
+    .tier-card h3 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .tier-card p {
+      margin: 0;
+      font-size: 0.83rem;
+      color: var(--graphite);
+      line-height: 1.5;
+      flex: 1;
+    }
+
+    .tier-foot {
+      padding-top: 10px;
+      border-top: 1px solid var(--rule);
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      color: var(--ink-soft);
+    }
+
+    /* Safety & Architecture Metrics Strip */
+    .metrics-strip {
+      margin-top: 20px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+
+    .metric-cell {
+      padding: 18px 20px;
+      border-right: 1px solid var(--rule);
+    }
+
+    .metric-cell:last-child {
+      border-right: none;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 1.35rem;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .metric-val.accent {
+      color: var(--vermilion);
+    }
+
+    .metric-label {
+      margin-top: 4px;
+      font-size: 0.8rem;
+      color: var(--graphite);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--rule);
+      padding: 28px 0 42px;
+      margin-top: 24px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+      color: var(--graphite);
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .footer-links a {
+      color: var(--ink-soft);
+      text-decoration: none;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+    }
+
+    .footer-links a:hover {
+      color: var(--vermilion);
+      text-decoration: underline;
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1020px) {
+      .tiers-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .chapters-bar {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .chapter-btn {
+        border-bottom: 1px solid var(--rule);
+      }
+    }
+
+    @media (max-width: 780px) {
+      .install-grid {
+        grid-template-columns: 1fr;
+      }
+      .metrics-strip {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .metric-cell:nth-child(2) {
+        border-right: none;
+      }
+      .metric-cell:nth-child(1),
+      .metric-cell:nth-child(2) {
+        border-bottom: 1px solid var(--rule);
+      }
+      .agents-strip {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .agent-item:nth-child(2) {
+        border-right: none;
+      }
+      .agent-item:nth-child(1),
+      .agent-item:nth-child(2) {
+        border-bottom: 1px solid var(--rule);
+      }
+    }
+
+    @media (max-width: 560px) {
+      .tiers-grid {
+        grid-template-columns: 1fr;
+      }
+      .chapters-bar {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .brand-sep, .brand-meta {
+        display: none;
+      }
+      .reg-mark {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Studio Registration Crosshairs -->
+  <span class="reg-mark reg-tl" aria-hidden="true"></span>
+  <span class="reg-mark reg-tr" aria-hidden="true"></span>
+  <span class="reg-mark reg-bl" aria-hidden="true"></span>
+  <span class="reg-mark reg-br" aria-hidden="true"></span>
+
+  <!-- Running Editorial Header -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="Agent-Eye Home">
+        <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="27" fill="none" stroke="#111318" stroke-width="2.4"/>
+          <circle cx="32" cy="32" r="19.4" fill="none" stroke="#65635C" stroke-width="1.1" opacity="0.55"/>
+          <g stroke="#111318" stroke-width="2" stroke-linecap="round">
+            <line x1="41.2" y1="32" x2="47.4" y2="42.1"/>
+            <line x1="36.6" y1="40" x2="26" y2="49.7"/>
+            <line x1="27.4" y1="40" x2="14.3" y2="37.4"/>
+            <line x1="22.8" y1="32" x2="16.6" y2="21.9"/>
+            <line x1="27.4" y1="24" x2="38" y2="14.3"/>
+            <line x1="36.6" y1="24" x2="49.7" y2="26.6"/>
+          </g>
+          <circle cx="32" cy="32" r="4.2" fill="#D4451A"/>
+        </svg>
+        <span class="brand-title">antigravity-human-control</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-meta">Agent-Eye</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link" href="#launch-film">Launch Film</a>
+        <a class="nav-link" href="#install">Install</a>
+        <a class="nav-link" href="#architecture">5-Tier Stack</a>
+        <a class="nav-link" href="https://github.com/Daosi-dev/agent-eye/blob/main/README.vi.md" target="_blank" rel="noopener">Tiếng Việt</a>
+        <a class="nav-link primary" href="https://github.com/Daosi-dev/agent-eye" target="_blank" rel="noopener">GitHub Repo &rarr;</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Specimen -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-num">01</span>
+          <span>/</span>
+          <span>60FPS STEREO SHOWCASE &amp; HYBRID WINDOWS SKILL</span>
+        </div>
+
+        <div class="hero-lockup">
+          <svg class="hero-aperture" viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="28" fill="none" stroke="#111318" stroke-width="2.2"/>
+            <circle cx="32" cy="32" r="20.2" fill="none" stroke="#65635C" stroke-width="1.1" opacity="0.55"/>
+            <g stroke="#111318" stroke-width="2" stroke-linecap="round">
+              <line x1="41.5" y1="32" x2="47.9" y2="42.4"/>
+              <line x1="36.8" y1="40.3" x2="25.8" y2="50.3"/>
+              <line x1="27.2" y1="40.3" x2="13.7" y2="37.6"/>
+              <line x1="22.5" y1="32" x2="16.1" y2="21.6"/>
+              <line x1="27.2" y1="23.7" x2="38.2" y2="13.7"/>
+              <line x1="36.8" y1="23.7" x2="50.3" y2="26.4"/>
+            </g>
+            <circle cx="32" cy="32" r="4.4" fill="#D4451A"/>
+          </svg>
+          <h1>antigravity-human-control</h1>
+        </div>
+
+        <p class="hero-subtitle">Native speed. Human precision.</p>
+        <p class="hero-desc">
+          High-speed, hybrid 5-tier Windows desktop &amp; browser automation skill with a persistent
+          <strong>&lt;10ms Warm Daemon</strong>, silent Raw CDP, fast UIA Accessibility Tree,
+          <strong>~50ms WinRT OCR</strong>, Outer-Ruler <code>1000×1000</code> Vision, and atomic Unicode clipboard injection.
+        </p>
+
+        <div class="agents-strip" role="list" aria-label="Supported AI Coding Agents">
+          <div class="agent-item" role="listitem"><span class="agent-dot"></span><span class="agent-idx">01</span><span>Antigravity</span></div>
+          <div class="agent-item" role="listitem"><span class="agent-dot"></span><span class="agent-idx">02</span><span>Claude Code</span></div>
+          <div class="agent-item" role="listitem"><span class="agent-dot"></span><span class="agent-idx">03</span><span>Codex CLI</span></div>
+          <div class="agent-item" role="listitem"><span class="agent-dot"></span><span class="agent-idx">04</span><span>Gemini CLI</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Instant HTML5 60fps Video Cinema -->
+    <section id="launch-film" class="cinema-section" aria-label="60fps Launch Film Player">
+      <div class="container">
+        <div class="cinema-card">
+          <div class="cinema-header">
+            <span class="cinema-label">
+              <span class="live-pip" aria-hidden="true"></span>
+              Launch Film · Instant In-Browser Stream
+            </span>
+            <span class="cinema-specs">1920×1080 · 60 FPS · 48kHz STEREO · 0:32</span>
+          </div>
+
+          <div class="video-stage">
+            <video
+              id="player"
+              controls
+              playsinline
+              preload="metadata"
+              poster="https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-poster-opt.jpg"
+              aria-label="Agent-Eye 60fps Stereo Launch Film"
+            >
+              <source src="https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4" type="video/mp4">
+              <source src="../media/agent-eye-launch-v3-60fps.mp4" type="video/mp4">
+              <source src="https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/media/agent-eye-launch-v3-60fps.mp4" type="video/mp4">
+              Your browser does not support HTML5 video playback.
+              <a href="https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4">Open MP4 stream directly</a>.
+            </video>
+          </div>
+
+          <div id="video-error" class="video-error-banner" role="alert">
+            <span>Unable to stream the MP4 from the current source. You can open the direct CDN stream or view the repository on GitHub.</span>
+            <a class="btn-subtle" href="https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4" target="_blank" rel="noopener">Open CDN MP4 &nearr;</a>
+          </div>
+
+          <div class="chapters-bar" role="group" aria-label="Film Chapters">
+            <button type="button" class="chapter-btn active" data-time="0">
+              <span class="chapter-time">00:00</span>
+              <span class="chapter-title">I · Hook &amp; Specimen</span>
+            </button>
+            <button type="button" class="chapter-btn" data-time="5.1">
+              <span class="chapter-time">00:05</span>
+              <span class="chapter-title">II · 5-Engine Router</span>
+            </button>
+            <button type="button" class="chapter-btn" data-time="11.1">
+              <span class="chapter-time">00:11</span>
+              <span class="chapter-title">III · Silent Raw CDP</span>
+            </button>
+            <button type="button" class="chapter-btn" data-time="17.7">
+              <span class="chapter-time">00:18</span>
+              <span class="chapter-title">IV · Ruler &amp; 2.5× Loupe</span>
+            </button>
+            <button type="button" class="chapter-btn" data-time="24.9">
+              <span class="chapter-time">00:25</span>
+              <span class="chapter-title">V · Benchmarks &amp; Safety</span>
+            </button>
+            <button type="button" class="chapter-btn" data-time="28.7">
+              <span class="chapter-time">00:29</span>
+              <span class="chapter-title">VI · Install &amp; Outro</span>
+            </button>
+          </div>
+
+          <div class="cinema-footer">
+            <div class="cinema-note">
+              Rendered with <strong>Google Skia C++</strong> &amp; <strong>48kHz SciPy DSP</strong> in <code>motion_studio/</code>.
+            </div>
+            <div class="cinema-actions">
+              <button type="button" id="replay-btn" class="btn-subtle">Replay 0:00</button>
+              <a class="btn-subtle" href="https://cdn.jsdelivr.net/gh/Daosi-dev/agent-eye@main/media/agent-eye-launch-v3-60fps.mp4" download="agent-eye-launch-v3-60fps.mp4">Download MP4 (6.2 MB)</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- One-Click Installation -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-index"><span>02</span> / ZERO-FRICTION INSTALLER</div>
+            <h2>Install in One PowerShell Command</h2>
+          </div>
+          <p class="section-sub">
+            No Administrator privileges required. Auto-bootstraps isolated Python via <code>uv</code> if needed, configures integrity-scoped keys, and links your agent skills.
+          </p>
+        </div>
+
+        <div class="install-grid">
+          <div class="terminal-card">
+            <div class="terminal-bar">
+              <span>WINDOWS POWERSHELL · ZERO-ADMIN ONE-LINER</span>
+              <span class="terminal-badge">&#9679; READY</span>
+            </div>
+            <div class="terminal-body">
+              <code id="install-cmd" class="cmd-line"><span class="cmd-prompt">PS&gt;</span>irm https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/install.ps1 | iex</code>
+              <button type="button" id="copy-install" class="copy-btn" aria-label="Copy PowerShell install command">
+                <span id="copy-label">Copy</span>
+              </button>
+            </div>
+            <div class="terminal-foot">
+              <span>Windows 10 / 11</span>
+              <span>·</span>
+              <span>Python 3.10+ or auto-bootstrapped uv</span>
+              <span>·</span>
+              <span>MIT License</span>
+            </div>
+          </div>
+
+          <div class="install-notes">
+            <h3>What the installer configures automatically</h3>
+            <ul class="install-list">
+              <li><span class="check">&#10003;</span><span>Creates an isolated <code>.venv</code> (auto-bootstrapping standalone <code>uv</code> if Python 3.10+ is missing).</span></li>
+              <li><span class="check">&#10003;</span><span>Generates integrity-scoped HMAC keys (<code>session_medium.key</code> / <code>session_high.key</code>).</span></li>
+              <li><span class="check">&#10003;</span><span>Links the skill via Directory Junctions to Antigravity, Codex CLI, Gemini CLI, and Claude Code.</span></li>
+              <li><span class="check">&#10003;</span><span>Starts the Warm Daemon (<code>&lt;10ms</code> IPC) and verifies all 5 tiers via <code>cli.py doctor</code>.</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5-Tier Capability Overview -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-index"><span>03</span> / SMART TELEMETRY ROUTER</div>
+            <h2>5-Tier Hybrid Capability Stack</h2>
+          </div>
+          <p class="section-sub">
+            Every command hits the persistent Warm Daemon and routes automatically to the fastest deterministic tier—falling back cleanly with an 80ms circuit breaker.
+          </p>
+        </div>
+
+        <div class="tiers-grid">
+          <article class="tier-card">
+            <div class="tier-top">
+              <span class="tier-tag">Tier 1</span>
+              <span class="tier-latency">&lt;20ms</span>
+            </div>
+            <h3>Raw CDP Browser</h3>
+            <p>Direct WebSocket Chrome DevTools Protocol for Chrome, Edge, and Brave—operates in the background without stealing your physical mouse.</p>
+            <div class="tier-foot">DOM · Tabs · Silent Click</div>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-top">
+              <span class="tier-tag">Tier 2</span>
+              <span class="tier-latency">Native</span>
+            </div>
+            <h3>Win32 / UIA + #32770</h3>
+            <p>Cached Accessibility Tree inspection, full window lifecycle (<code>launch</code>, <code>focus</code>, <code>close</code>), plus fast-path automation for native Windows file dialogs.</p>
+            <div class="tier-foot">UIA Tree · Dialog Fast-Path</div>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-top">
+              <span class="tier-tag">Tier 2.5</span>
+              <span class="tier-latency">~50ms</span>
+            </div>
+            <h3>WinRT OCR</h3>
+            <p>Built-in Windows OCR engine reads buttons and labels inside custom-rendered canvases like CapCut, Godot, Blender, and games where UIA is empty.</p>
+            <div class="tier-foot">Canvas Apps · Zero Cloud</div>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-top">
+              <span class="tier-tag">Tier 3</span>
+              <span class="tier-latency">DPI-Exact</span>
+            </div>
+            <h3>Outer-Ruler Vision &amp; Drag</h3>
+            <p>Normalized <code>1000×1000</code> outer-ruler coordinate grid paired with single-stroke Fitts/Bezier drag, NCC verification, and <code>&gt;4px</code> micro-correction.</p>
+            <div class="tier-foot">1000×1000 Grid · 3-Phase Drag</div>
+          </article>
+
+          <article class="tier-card">
+            <div class="tier-top">
+              <span class="tier-tag">Tier 4</span>
+              <span class="tier-latency">Atomic</span>
+            </div>
+            <h3>ScanCode &amp; Unicode Paste</h3>
+            <p>Low-level keyboard/mouse injection plus Atomic UTF-16LE clipboard paste for lossless Vietnamese and Unicode typing that restores your prior clipboard.</p>
+            <div class="tier-foot">IME-Safe · Prior Clipboard Kept</div>
+          </article>
+        </div>
+
+        <div class="metrics-strip" aria-label="Architecture and Security Highlights">
+          <div class="metric-cell">
+            <div class="metric-val accent">&lt;10ms</div>
+            <div class="metric-label">Persistent Warm Daemon local TCP_NODELAY IPC roundtrip</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">100% Local</div>
+            <div class="metric-label">Strictly <code>127.0.0.1</code> with <code>hmac.compare_digest</code> auth</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">UIPI Safe</div>
+            <div class="metric-label">Integrity-isolated Medium &amp; High daemons—no UAC bypass</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">Instant Yield</div>
+            <div class="metric-label">Immediate human takeover on mouse move or <code>Ctrl+Alt+Esc</code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>Agent-Eye</strong> (<code>antigravity-human-control</code>) · MIT License · Zero-Neon Swiss Editorial Showcase
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Daosi-dev/agent-eye" target="_blank" rel="noopener">GitHub Repository</a>
+        <a href="https://github.com/Daosi-dev/agent-eye/blob/main/README.md" target="_blank" rel="noopener">README (EN)</a>
+        <a href="https://github.com/Daosi-dev/agent-eye/blob/main/README.vi.md" target="_blank" rel="noopener">README (VI)</a>
+        <a href="https://github.com/Daosi-dev/agent-eye/blob/main/docs/VIDEO_HOSTING.md" target="_blank" rel="noopener">Video Hosting Notes</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var video = document.getElementById('player');
+      var errorBanner = document.getElementById('video-error');
+      var replayBtn = document.getElementById('replay-btn');
+      var chapterButtons = Array.prototype.slice.call(document.querySelectorAll('.chapter-btn'));
+      var chapterTimes = chapterButtons.map(function (btn) {
+        return parseFloat(btn.getAttribute('data-time')) || 0;
+      });
+
+      // When opened locally from a cloned repo (file:// or localhost), prefer relative media files first.
+      if (video && (window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+        video.poster = '../media/agent-eye-poster-opt.jpg';
+        var sources = Array.prototype.slice.call(video.querySelectorAll('source'));
+        var localSource = sources.find(function (s) {
+          return (s.getAttribute('src') || '').indexOf('../media/') === 0;
+        });
+        if (localSource && video.firstElementChild !== localSource) {
+          video.insertBefore(localSource, video.firstElementChild);
+          video.load();
+        }
+      }
+
+      // Chapter scrubbing
+      function setActiveChapter(currentTime) {
+        var activeIdx = 0;
+        for (var i = 0; i < chapterTimes.length; i++) {
+          if (currentTime + 0.15 >= chapterTimes[i]) {
+            activeIdx = i;
+          }
+        }
+        chapterButtons.forEach(function (btn, idx) {
+          btn.classList.toggle('active', idx === activeIdx);
+        });
+      }
+
+      chapterButtons.forEach(function (btn, idx) {
+        btn.addEventListener('click', function () {
+          if (!video) return;
+          var target = chapterTimes[idx];
+          try {
+            video.currentTime = target;
+          } catch (e) {
+            video.addEventListener('loadedmetadata', function onMeta() {
+              video.removeEventListener('loadedmetadata', onMeta);
+              video.currentTime = target;
+            });
+          }
+          var p = video.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(function () {});
+          }
+          setActiveChapter(target);
+        });
+      });
+
+      if (video) {
+        video.addEventListener('timeupdate', function () {
+          setActiveChapter(video.currentTime);
+        });
+
+        // Show helpful fallback banner only if all <source> elements fail
+        var sourceEls = video.querySelectorAll('source');
+        var lastSource = sourceEls[sourceEls.length - 1];
+        if (lastSource) {
+          lastSource.addEventListener('error', function () {
+            if (errorBanner) errorBanner.classList.add('visible');
+          });
+        }
+      }
+
+      if (replayBtn && video) {
+        replayBtn.addEventListener('click', function () {
+          video.currentTime = 0;
+          var p = video.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(function () {});
+          }
+        });
+      }
+
+      // One-click copy install one-liner
+      var copyBtn = document.getElementById('copy-install');
+      var copyLabel = document.getElementById('copy-label');
+      var installOneLiner = 'irm https://raw.githubusercontent.com/Daosi-dev/agent-eye/main/install.ps1 | iex';
+
+      function markCopied() {
+        if (!copyBtn || !copyLabel) return;
+        copyBtn.classList.add('copied');
+        copyLabel.textContent = 'Copied ✓';
+        window.setTimeout(function () {
+          copyBtn.classList.remove('copied');
+          copyLabel.textContent = 'Copy';
+        }, 2000);
+      }
+
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(installOneLiner).then(markCopied).catch(fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+        });
+      }
+
+      function fallbackCopy() {
+        var ta = document.createElement('textarea');
+        ta.value = installOneLiner;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          markCopied();
+        } catch (e) {}
+        document.body.removeChild(ta);
+      }
+    })();
+  </script>
+</body>
+</html>
