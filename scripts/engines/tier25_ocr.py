@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
 import unicodedata
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -47,9 +49,9 @@ if ($null -eq $engine) {
 }
 $langTag = if ($null -ne $engine) { $engine.RecognizerLanguage.LanguageTag } else { "" }
 
-$avail = @()
+$avail = [System.Collections.Generic.List[object]]::new()
 foreach ($l in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
-    $avail += $l.LanguageTag
+    $avail.Add($l.LanguageTag)
 }
 
 [Console]::Out.WriteLine((@{ ok = ($null -ne $engine); ready = $true; lang = $langTag; available = $avail } | ConvertTo-Json -Compress))
@@ -80,19 +82,19 @@ while ($true) {
         $bitmap = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
         $ocrRes = Await-WinRT ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 
-        $linesOut = @()
-        $wordsOut = @()
+        $linesOut = [System.Collections.Generic.List[object]]::new()
+        $wordsOut = [System.Collections.Generic.List[object]]::new()
         foreach ($ln in $ocrRes.Lines) {
-            $linesOut += $ln.Text
+            $linesOut.Add($ln.Text)
             foreach ($w in $ln.Words) {
                 $r = $w.BoundingRect
-                $wordsOut += @{
+                $wordsOut.Add(@{
                     text = $w.Text
                     x = [math]::Round($r.X, 1)
                     y = [math]::Round($r.Y, 1)
                     w = [math]::Round($r.Width, 1)
                     h = [math]::Round($r.Height, 1)
-                }
+                })
             }
         }
         $stream.Dispose()
@@ -196,6 +198,20 @@ def get_ocr_worker() -> WinRTOcrWorker:
     return _WORKER
 
 
+def warm_ocr_worker() -> bool:
+    """Pre-start the persistent PowerShell WinRT OCR worker cleanly (safe for daemon startup)."""
+    try:
+        info = _WORKER.get_info()
+        return bool(info.get("ok"))
+    except Exception:
+        return False
+
+
+def _make_temp_ocr_path() -> Path:
+    """Generate a unique thread-safe temporary BMP path inside the runtime state directory."""
+    return get_state_dir() / f"ocr_probe_{os.getpid()}_{threading.get_ident()}_{uuid.uuid4().hex[:8]}.bmp"
+
+
 def find_text_on_screen(
     query: str,
     window_title: str | None = None,
@@ -223,9 +239,15 @@ def find_text_on_screen(
     except DesktopCaptureUnavailableError as exc:
         return _desktop_capture_error_payload(exc)
 
-    tmp_img = get_state_dir() / "ocr_probe.bmp"
-    pil_img.save(tmp_img, format="BMP")
-    ocr = _WORKER.recognize_file(tmp_img)
+    tmp_img = _make_temp_ocr_path()
+    try:
+        pil_img.save(tmp_img, format="BMP")
+        ocr = _WORKER.recognize_file(tmp_img)
+    finally:
+        try:
+            tmp_img.unlink(missing_ok=True)
+        except OSError:
+            pass
     if not ocr.get("ok"):
         return ocr
 

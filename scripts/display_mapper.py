@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from functools import lru_cache
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from scripts.win32_core import (
+    MONITORENUMPROC,
     MONITORINFOEXW,
     RECT,
     SM_CXVIRTUALSCREEN,
@@ -39,13 +42,6 @@ def list_monitors() -> list[dict[str, Any]]:
     """Enumerate all connected monitors with physical pixels, negative offsets, and DPI scale."""
     enable_dpi_awareness()
     monitors: list[dict[str, Any]] = []
-    cb_type = ctypes.WINFUNCTYPE(
-        wintypes.BOOL,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(RECT),
-        ctypes.c_ssize_t,
-    )
 
     def _callback(hmonitor: int, _hdc: int, _lprect: Any, _lparam: int) -> bool:
         info = MONITORINFOEXW()
@@ -56,13 +52,6 @@ def list_monitors() -> list[dict[str, Any]]:
         dpi_y = wintypes.UINT(96)
         if shcore is not None:
             try:
-                shcore.GetDpiForMonitor.argtypes = [
-                    ctypes.c_void_p,
-                    ctypes.c_int,
-                    ctypes.POINTER(wintypes.UINT),
-                    ctypes.POINTER(wintypes.UINT),
-                ]
-                shcore.GetDpiForMonitor.restype = ctypes.c_long
                 shcore.GetDpiForMonitor(
                     ctypes.c_void_p(hmonitor),
                     MDT_EFFECTIVE_DPI,
@@ -91,14 +80,7 @@ def list_monitors() -> list[dict[str, Any]]:
         )
         return True
 
-    user32.EnumDisplayMonitors.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        cb_type,
-        ctypes.c_ssize_t,
-    ]
-    user32.EnumDisplayMonitors.restype = wintypes.BOOL
-    user32.EnumDisplayMonitors(None, None, cb_type(_callback), 0)
+    user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_callback), 0)
 
     # Order primary monitor as index 0, remaining left-to-right then top-to-bottom
     monitors.sort(key=lambda m: (not m["is_primary"], m["left"], m["top"]))
@@ -176,9 +158,19 @@ def physical_to_sendinput_abs(
     phys_x: int,
     phys_y: int,
     virtual_bounds: dict[str, int] | None = None,
+    monitors: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
     """Map physical Virtual Screen coordinates into Win32 SendInput 0..65535 absolute space."""
-    vs = virtual_bounds if virtual_bounds is not None else get_virtual_screen_bounds()
+    if virtual_bounds is not None:
+        vs = virtual_bounds
+    elif monitors:
+        min_l = min(int(m["left"]) for m in monitors)
+        min_t = min(int(m["top"]) for m in monitors)
+        max_r = max(int(m.get("right", int(m["left"]) + int(m["width"]))) for m in monitors)
+        max_b = max(int(m.get("bottom", int(m["top"]) + int(m["height"]))) for m in monitors)
+        vs = {"left": min_l, "top": min_t, "width": max(1, max_r - min_l), "height": max(1, max_b - min_t)}
+    else:
+        vs = get_virtual_screen_bounds()
     vx = vs["left"]
     vy = vs["top"]
     vw = max(2, vs["width"])
@@ -188,6 +180,7 @@ def physical_to_sendinput_abs(
     return int(clamp(abs_x, 0, 65535)), int(clamp(abs_y, 0, 65535))
 
 
+@lru_cache(maxsize=8)
 def _load_font(size: int = 11) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     for font_name in ("consola.ttf", "segoeui.ttf", "arial.ttf"):
         try:
@@ -197,43 +190,17 @@ def _load_font(size: int = 11) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
-def render_outer_ruler_grid(
-    pil_img: Image.Image,
+@lru_cache(maxsize=16)
+def _get_outer_ruler_template(
+    w: int,
+    h: int,
     margin: int = 28,
-) -> Image.Image:
-    """
-    Wrap captured image in a crisp Outer-Ruler 0..1000 frame + subtle translucent hairlines.
-    Keeps inner UI elements 100% unobstructed by numeric labels.
-    """
-    src = pil_img.convert("RGBA")
-    w, h = src.size
+) -> tuple[Image.Image, tuple[int, ...], tuple[int, ...], tuple[int, ...], tuple[int, ...], np.ndarray, np.ndarray]:
+    """Build & LRU-cache the Outer-Ruler border canvas and hairline coordinates for (w, h, margin)."""
     out_w = w + 2 * margin
     out_h = h + 2 * margin
 
     canvas = Image.new("RGBA", (out_w, out_h), (22, 24, 29, 255))
-    canvas.paste(src, (margin, margin))
-
-    # Translucent inner hairlines (separate overlay so original RGB pixels remain clean/readable)
-    overlay = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
-    odraw = ImageDraw.Draw(overlay)
-
-    major_line = (0, 220, 255, 58)
-    minor_line = (255, 255, 255, 30)
-
-    for step in range(50, 1000, 50):
-        x = margin + round((step / 1000.0) * max(1, w - 1))
-        y = margin + round((step / 1000.0) * max(1, h - 1))
-        if step % 100 == 0:
-            odraw.line([(x, margin), (x, margin + h - 1)], fill=major_line, width=1)
-            odraw.line([(margin, y), (margin + w - 1, y)], fill=major_line, width=1)
-        else:
-            # Dashed subtle 50-unit hairlines
-            for dy in range(margin, margin + h, 10):
-                odraw.line([(x, dy), (x, min(margin + h - 1, dy + 4))], fill=minor_line, width=1)
-            for dx in range(margin, margin + w, 10):
-                odraw.line([(dx, y), (min(margin + w - 1, dx + 4), y)], fill=minor_line, width=1)
-
-    canvas = Image.alpha_composite(canvas, overlay)
     draw = ImageDraw.Draw(canvas)
     font = _load_font(10)
 
@@ -275,7 +242,87 @@ def render_outer_ruler_grid(
             draw.text((max(2, margin - 10 - tw), ty), label, fill=(235, 244, 255, 255), font=font)
             draw.text((margin + w + 10, ty), label, fill=(235, 244, 255, 255), font=font)
 
-    return canvas.convert("RGB")
+    major_xs: list[int] = []
+    major_ys: list[int] = []
+    minor_xs: list[int] = []
+    minor_ys: list[int] = []
+    for step in range(50, 1000, 50):
+        rx = round((step / 1000.0) * max(1, w - 1))
+        ry = round((step / 1000.0) * max(1, h - 1))
+        if step % 100 == 0:
+            if 0 <= rx < w:
+                major_xs.append(rx)
+            if 0 <= ry < h:
+                major_ys.append(ry)
+        else:
+            if 0 <= rx < w:
+                minor_xs.append(rx)
+            if 0 <= ry < h:
+                minor_ys.append(ry)
+
+    # 5px on / 5px off dash masks matching range(0, dim, 10) -> [d..d+4]
+    dash_y = (np.arange(h) % 10) < 5
+    dash_x = (np.arange(w) % 10) < 5
+    base_rgb = canvas.convert("RGB")
+    return (
+        base_rgb,
+        tuple(major_xs),
+        tuple(major_ys),
+        tuple(minor_xs),
+        tuple(minor_ys),
+        dash_x,
+        dash_y,
+    )
+
+
+def clear_ruler_cache() -> None:
+    """Clear the cached Outer-Ruler border templates."""
+    _get_outer_ruler_template.cache_clear()
+
+
+def render_outer_ruler_grid(
+    pil_img: Image.Image,
+    margin: int = 28,
+) -> Image.Image:
+    """
+    Wrap captured image in a crisp Outer-Ruler 0..1000 frame + subtle translucent hairlines.
+    Keeps inner UI elements 100% unobstructed by numeric labels.
+    Uses LRU-cached border canvas + vectorized sparse hairline blending for low CPU latency.
+    """
+    src_rgb = pil_img if pil_img.mode == "RGB" else pil_img.convert("RGB")
+    w, h = src_rgb.size
+
+    base_rgb, major_xs, major_ys, minor_xs, minor_ys, dash_x, dash_y = _get_outer_ruler_template(w, h, margin)
+
+    # Vectorized sparse hairline blending on RGB inner frame (no full-frame RGBA conversion)
+    arr = np.array(src_rgb, dtype=np.uint8, copy=True)
+
+    # Minor 50-unit dashed white hairlines: (255, 255, 255, alpha=30)
+    # out = (bg * 225 + 255 * 30 + 127) // 255
+    if minor_xs and h > 0:
+        cols = np.asarray(minor_xs, dtype=np.intp)
+        sub = arr[dash_y][:, cols].astype(np.uint16)
+        arr[np.ix_(dash_y, cols)] = ((sub * 225 + 7650 + 127) // 255).astype(np.uint8)
+    if minor_ys and w > 0:
+        rows = np.asarray(minor_ys, dtype=np.intp)
+        sub = arr[rows][:, dash_x].astype(np.uint16)
+        arr[np.ix_(rows, dash_x)] = ((sub * 225 + 7650 + 127) // 255).astype(np.uint8)
+
+    # Major 100-unit solid cyan hairlines: (0, 220, 255, alpha=58)
+    # out = (bg * 197 + fg * 58 + 127) // 255
+    fg_major = np.array([0, 220 * 58 + 127, 255 * 58 + 127], dtype=np.uint16)
+    if major_xs and h > 0:
+        cols = np.asarray(major_xs, dtype=np.intp)
+        sub = arr[:, cols].astype(np.uint16)
+        arr[:, cols] = ((sub * 197 + fg_major) // 255).astype(np.uint8)
+    if major_ys and w > 0:
+        rows = np.asarray(major_ys, dtype=np.intp)
+        sub = arr[rows, :].astype(np.uint16)
+        arr[rows, :] = ((sub * 197 + fg_major) // 255).astype(np.uint8)
+
+    out = base_rgb.copy()
+    out.paste(Image.fromarray(arr, mode="RGB"), (margin, margin))
+    return out
 
 
 def render_zoom_crop(

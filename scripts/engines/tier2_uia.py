@@ -1,18 +1,21 @@
-"""Tier 2: Windows IUIAutomation (comtypes) & Win32 #32770 Native File Dialog Fast-Path."""
+"""Tier 2: Windows IUIAutomation2/CUIAutomation8 (comtypes), Cached BFS & #32770 Fast-Path."""
 
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import ctypes
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import comtypes
 import comtypes.client
 
 from scripts.win32_core import (
     BM_CLICK,
+    POINT,
+    WNDENUMPROC,
     WM_GETTEXT,
     WM_GETTEXTLENGTH,
     WM_SETTEXT,
@@ -23,38 +26,325 @@ from scripts.win32_core import (
     user32,
 )
 
+# CLSIDs & COM timeouts
+CLSID_CUIAutomation8 = "{e22ad333-b25f-460c-83d0-0581107395c9}"
+CLSID_CUIAutomation = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
+DEFAULT_UIA_TRANSACTION_TIMEOUT_MS = 1200
+DEFAULT_UIA_CONNECTION_TIMEOUT_MS = 500
+
+# Pattern & Property IDs from UIAutomationClient
+UIA_INVOKE_PATTERN_ID = 10000
+UIA_VALUE_PATTERN_ID = 10002
+UIA_SELECTION_ITEM_PATTERN_ID = 10010
+UIA_TOGGLE_PATTERN_ID = 10015
+
+UIA_RUNTIME_ID_PROPERTY_ID = 30000
+UIA_BOUNDING_RECTANGLE_PROPERTY_ID = 30001
+UIA_CONTROL_TYPE_PROPERTY_ID = 30003
+UIA_NAME_PROPERTY_ID = 30005
+UIA_IS_KEYBOARD_FOCUSABLE_PROPERTY_ID = 30009
+UIA_IS_ENABLED_PROPERTY_ID = 30010
+UIA_AUTOMATION_ID_PROPERTY_ID = 30011
+UIA_IS_OFFSCREEN_PROPERTY_ID = 30022
+UIA_VALUE_VALUE_PROPERTY_ID = 30045
+
+PROPERTY_CONDITION_FLAGS_NONE = 0
+PROPERTY_CONDITION_FLAGS_IGNORE_CASE = 1
+PROPERTY_CONDITION_FLAGS_MATCH_SUBSTRING = 2
+
+_CACHE_PROPERTY_IDS: tuple[int, ...] = (
+    UIA_RUNTIME_ID_PROPERTY_ID,
+    UIA_BOUNDING_RECTANGLE_PROPERTY_ID,
+    UIA_CONTROL_TYPE_PROPERTY_ID,
+    UIA_NAME_PROPERTY_ID,
+    UIA_IS_KEYBOARD_FOCUSABLE_PROPERTY_ID,
+    UIA_IS_ENABLED_PROPERTY_ID,
+    UIA_AUTOMATION_ID_PROPERTY_ID,
+    UIA_IS_OFFSCREEN_PROPERTY_ID,
+    UIA_VALUE_VALUE_PROPERTY_ID,
+)
+
+INTERACTIVE_CONTROL_TYPES: dict[int, str] = {
+    50000: "Button",
+    50002: "CheckBox",
+    50003: "ComboBox",
+    50004: "Edit",
+    50005: "Hyperlink",
+    50007: "ListItem",
+    50011: "MenuItem",
+    50013: "RadioButton",
+    50015: "Slider",
+    50016: "Spinner",
+    50019: "TabItem",
+    50024: "TreeItem",
+    50031: "SplitButton",
+}
+
+CONTROL_TYPE_NAMES: dict[int, str] = {
+    **INTERACTIVE_CONTROL_TYPES,
+    50001: "Calendar",
+    50006: "Image",
+    50008: "List",
+    50009: "Menu",
+    50010: "MenuBar",
+    50012: "ProgressBar",
+    50014: "ScrollBar",
+    50017: "StatusBar",
+    50018: "Tab",
+    50020: "Text",
+    50021: "ToolBar",
+    50022: "ToolTip",
+    50023: "Tree",
+    50025: "Custom",
+    50026: "Group",
+    50027: "Thumb",
+    50028: "DataGrid",
+    50029: "DataItem",
+    50030: "Document",
+    50032: "Window",
+    50033: "Pane",
+    50034: "Header",
+    50035: "HeaderItem",
+    50036: "Table",
+    50037: "TitleBar",
+    50038: "Separator",
+}
+
+# Leaf UIA types that do not contain distinct interactive descendants worth querying
+_LEAF_NON_CONTAINER_TYPES: frozenset[int] = frozenset(
+    {
+        50000,  # Button
+        50002,  # CheckBox
+        50004,  # Edit
+        50005,  # Hyperlink
+        50006,  # Image
+        50012,  # ProgressBar
+        50013,  # RadioButton
+        50014,  # ScrollBar
+        50015,  # Slider
+        50020,  # Text
+        50022,  # ToolTip
+        50027,  # Thumb
+        50038,  # Separator
+    }
+)
+# Layout wrappers that may occasionally have zero bounding rect at shallow depth
+_TRANSPARENT_CONTAINER_TYPES: frozenset[int] = frozenset({50025, 50026, 50030, 50032, 50033})
+
 _THREAD_LOCAL = threading.local()
 _UIA_GEN_LOCK = threading.Lock()
-_UIA_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="uia-worker")
+_UIA_MOD_CACHE: Any | None = None
 
-# Pattern IDs from UIAutomationClient
-UIA_INVOKE_PATTERN_ID = 10000
-UIA_SELECTION_ITEM_PATTERN_ID = 10010
-UIA_VALUE_PATTERN_ID = 10002
-UIA_TOGGLE_PATTERN_ID = 10015
-UIA_NAME_PROPERTY_ID = 30005
-UIA_AUTOMATION_ID_PROPERTY_ID = 30011
-UIA_CONTROL_TYPE_PROPERTY_ID = 30003
+_UIA_MAX_WORKERS = 6
+_POOL_LOCK = threading.Lock()
+_POOL_GENERATION = 0
+_STUCK_WORKERS = 0
+_UIA_EXECUTOR = ThreadPoolExecutor(max_workers=_UIA_MAX_WORKERS, thread_name_prefix="uia-worker")
+
+
+class UiaRefCache:
+    """Thread-safe TTL cache storing snapshot UIA element refs (e1, e2, ...) for fast follow-up actions."""
+
+    def __init__(self, ttl_s: float = 120.0) -> None:
+        self.ttl_s = float(ttl_s)
+        self._lock = threading.RLock()
+        self._meta: dict[str, dict[str, Any]] = {}
+        self._elements: dict[str, Any] = {}
+        self._expires: dict[str, float] = {}
+        self._generation: int = 0
+
+    def next_generation(self) -> int:
+        with self._lock:
+            self._generation += 1
+            return self._generation
+
+    @staticmethod
+    def _norm_ref(ref: str) -> str:
+        return str(ref).strip().lower()
+
+    def _purge_locked(self, now: float) -> int:
+        expired = [k for k, exp in self._expires.items() if exp <= now]
+        for k in expired:
+            self._meta.pop(k, None)
+            self._elements.pop(k, None)
+            self._expires.pop(k, None)
+        return len(expired)
+
+    def set(
+        self,
+        ref: str,
+        entry: dict[str, Any],
+        element: Any = None,
+        ttl_s: float | None = None,
+    ) -> None:
+        key = self._norm_ref(ref)
+        if not key:
+            return
+        now = time.monotonic()
+        exp = now + (self.ttl_s if ttl_s is None else float(ttl_s))
+        with self._lock:
+            self._generation += 1
+            self._purge_locked(now)
+            self._meta[key] = dict(entry)
+            if element is not None:
+                self._elements[key] = element
+            else:
+                self._elements.pop(key, None)
+            self._expires[key] = exp
+
+    def replace_snapshot(
+        self,
+        records: list[tuple[dict[str, Any], Any]],
+        ttl_s: float | None = None,
+        generation: int | None = None,
+    ) -> bool:
+        now = time.monotonic()
+        exp = now + (self.ttl_s if ttl_s is None else float(ttl_s))
+        with self._lock:
+            if generation is not None and generation < self._generation:
+                return False
+            if generation is None:
+                self._generation += 1
+            self._meta.clear()
+            self._elements.clear()
+            self._expires.clear()
+            for entry, element in records:
+                key = self._norm_ref(str(entry.get("ref", "")))
+                if not key:
+                    continue
+                self._meta[key] = dict(entry)
+                if element is not None:
+                    self._elements[key] = element
+                self._expires[key] = exp
+            return True
+
+    def get(self, ref: str) -> dict[str, Any] | None:
+        key = self._norm_ref(ref)
+        if not key:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            exp = self._expires.get(key)
+            if exp is None or exp <= now:
+                self._meta.pop(key, None)
+                self._elements.pop(key, None)
+                self._expires.pop(key, None)
+                return None
+            return dict(self._meta[key])
+
+    def get_with_element(self, ref: str) -> tuple[dict[str, Any] | None, Any]:
+        key = self._norm_ref(ref)
+        if not key:
+            return None, None
+        now = time.monotonic()
+        with self._lock:
+            exp = self._expires.get(key)
+            if exp is None or exp <= now:
+                self._meta.pop(key, None)
+                self._elements.pop(key, None)
+                self._expires.pop(key, None)
+                return None, None
+            return dict(self._meta[key]), self._elements.get(key)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._meta.clear()
+            self._elements.clear()
+            self._expires.clear()
+
+    def prune_expired(self) -> int:
+        with self._lock:
+            return self._purge_locked(time.monotonic())
+
+    def __len__(self) -> int:
+        with self._lock:
+            self._purge_locked(time.monotonic())
+            return len(self._meta)
+
+    def __contains__(self, ref: object) -> bool:
+        if not isinstance(ref, str):
+            return False
+        return self.get(ref) is not None
+
+
+UIA_REF_CACHE = UiaRefCache(ttl_s=120.0)
+
+
+def resolve_uia_ref(ref: str) -> dict[str, Any] | None:
+    """Resolve a cached UIA snapshot ref (e.g. 'e1') to its metadata dict, or None if expired/missing."""
+    return UIA_REF_CACHE.get(ref)
+
+
+def _get_uia_module() -> Any:
+    global _UIA_MOD_CACHE
+    if _UIA_MOD_CACHE is not None:
+        return _UIA_MOD_CACHE
+    with _UIA_GEN_LOCK:
+        if _UIA_MOD_CACHE is None:
+            _UIA_MOD_CACHE = comtypes.client.GetModule("UIAutomationCore.dll")
+        return _UIA_MOD_CACHE
 
 
 def _ensure_uia_client() -> tuple[Any, Any]:
-    """Initialize thread-local COM MTA apartment & IUIAutomation singleton."""
+    """Initialize thread-local COM MTA apartment & CUIAutomation8 (IUIAutomation2) singleton."""
     uia = getattr(_THREAD_LOCAL, "uia", None)
     mod = getattr(_THREAD_LOCAL, "mod", None)
     if uia is not None and mod is not None:
         return uia, mod
 
-    # COINIT_MULTITHREADED = 0
-    ctypes.windll.ole32.CoInitializeEx(None, 0)
-    with _UIA_GEN_LOCK:
-        mod = comtypes.client.GetModule("UIAutomationCore.dll")
-    uia = comtypes.client.CreateObject(
-        "{ff48dba4-60ef-4201-aa87-54103eef594e}",
-        interface=mod.IUIAutomation,
-    )
+    if not getattr(_THREAD_LOCAL, "com_initialized", False):
+        # COINIT_MULTITHREADED = 0
+        ctypes.windll.ole32.CoInitializeEx(None, 0)
+        _THREAD_LOCAL.com_initialized = True
+
+    mod = _get_uia_module()
+    uia = None
+    uia_version = 1
+
+    # Prefer CUIAutomation8 + IUIAutomation2 so TransactionTimeout/ConnectionTimeout bound stuck apps
+    if hasattr(mod, "IUIAutomation2"):
+        try:
+            uia = comtypes.client.CreateObject(
+                CLSID_CUIAutomation8,
+                interface=mod.IUIAutomation2,
+            )
+            uia_version = 2
+            try:
+                uia.TransactionTimeout = DEFAULT_UIA_TRANSACTION_TIMEOUT_MS
+            except Exception:
+                pass
+            try:
+                uia.ConnectionTimeout = DEFAULT_UIA_CONNECTION_TIMEOUT_MS
+            except Exception:
+                pass
+        except Exception:
+            uia = None
+
+    if uia is None:
+        uia = comtypes.client.CreateObject(
+            CLSID_CUIAutomation,
+            interface=mod.IUIAutomation,
+        )
+        uia_version = 1
+
     _THREAD_LOCAL.uia = uia
     _THREAD_LOCAL.mod = mod
+    _THREAD_LOCAL.uia_version = uia_version
     return uia, mod
+
+
+def warm_uia_client(timeout_ms: int = 3000) -> bool:
+    """Pre-initialize COM MTA + CUIAutomation8 on a UIA worker thread (safe for daemon startup)."""
+    def _warm() -> dict[str, Any]:
+        uia, _ = _ensure_uia_client()
+        return {"ok": uia is not None}
+
+    try:
+        res = _run_with_deadline(_warm, timeout_ms=timeout_ms)
+        return bool(res.get("ok"))
+    except Exception:
+        return False
 
 
 def check_uia_available() -> bool:
@@ -65,25 +355,68 @@ def check_uia_available() -> bool:
         return False
 
 
+def _get_hwnd_class(hwnd: int) -> str:
+    if not hwnd:
+        return ""
+    buf = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, buf, len(buf))
+    return buf.value
+
+
 def _find_descendant_hwnd_by_class(parent_hwnd: int, class_name: str) -> int:
-    """Recursively locate first child window matching class_name (e.g. Edit in #32770)."""
+    """Recursively locate first child window matching class_name (thread-safe WNDENUMPROC)."""
     target_l = class_name.lower()
     found = 0
-    enum_proc_t = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
 
-    def _cb(child_hwnd: int, _lp: int) -> int:
+    def _cb(child_hwnd: int, _lp: int) -> bool:
         nonlocal found
-        buf = ctypes.create_unicode_buffer(128)
-        user32.GetClassNameW(child_hwnd, buf, len(buf))
-        if buf.value.lower() == target_l:
+        if _get_hwnd_class(int(child_hwnd)).lower() == target_l:
             found = int(child_hwnd)
-            return 0
-        return 1
+            return False
+        return True
 
-    user32.EnumChildWindows.argtypes = [ctypes.c_void_p, enum_proc_t, ctypes.c_ssize_t]
-    user32.EnumChildWindows.restype = ctypes.c_int
-    user32.EnumChildWindows(parent_hwnd, enum_proc_t(_cb), 0)
+    user32.EnumChildWindows(parent_hwnd, WNDENUMPROC(_cb), 0)
     return found
+
+
+def _find_file_dialog_edit_hwnd(dialog_hwnd: int) -> int:
+    """Locate the File Name Edit HWND in a #32770 dialog via ComboBoxEx32 -> ComboBox -> Edit chain."""
+    # 1. Explicit File Name control IDs: 1148 (cmb13 / ComboBoxEx32) & 1152 (edt1 / Edit)
+    for ctrl_id in (1148, 1152):
+        item = int(user32.GetDlgItem(dialog_hwnd, ctrl_id) or 0)
+        if not item:
+            continue
+        cls = _get_hwnd_class(item).lower()
+        if cls == "edit":
+            return item
+        if cls == "comboboxex32":
+            cb = int(user32.FindWindowExW(item, None, "ComboBox", None) or 0)
+            if cb:
+                ed = int(user32.FindWindowExW(cb, None, "Edit", None) or 0)
+                if ed:
+                    return ed
+            ed = int(user32.FindWindowExW(item, None, "Edit", None) or 0)
+            if ed:
+                return ed
+        if cls == "combobox":
+            ed = int(user32.FindWindowExW(item, None, "Edit", None) or 0)
+            if ed:
+                return ed
+
+    # 2. Modern Vista/10/11 IFileDialog #32770 embeds ComboBoxEx32 -> ComboBox -> Edit under DUI host
+    cbex = _find_descendant_hwnd_by_class(dialog_hwnd, "ComboBoxEx32")
+    if cbex:
+        cb = int(user32.FindWindowExW(cbex, None, "ComboBox", None) or 0)
+        if cb:
+            ed = int(user32.FindWindowExW(cb, None, "Edit", None) or 0)
+            if ed:
+                return ed
+        ed = int(user32.FindWindowExW(cbex, None, "Edit", None) or 0)
+        if ed:
+            return ed
+
+    # 3. Fallback to first descendant Edit
+    return _find_descendant_hwnd_by_class(dialog_hwnd, "Edit")
 
 
 def handle_file_dialog_fastpath(
@@ -97,17 +430,18 @@ def handle_file_dialog_fastpath(
     if not uipi["allowed"]:
         return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Elevated file dialog.", "uipi": uipi}
 
+    edit_hwnd = 0
     if text is not None:
-        edit_hwnd = _find_descendant_hwnd_by_class(hwnd, "Edit")
+        edit_hwnd = _find_file_dialog_edit_hwnd(hwnd)
         if not edit_hwnd:
             return {"ok": False, "code": "DIALOG_EDIT_NOT_FOUND", "error": "Could not locate Edit field in #32770 dialog."}
         buf = ctypes.create_unicode_buffer(text)
         user32.SendMessageW(edit_hwnd, WM_SETTEXT, 0, ctypes.addressof(buf))
 
     if submit:
-        ok_btn = user32.FindWindowExW(hwnd, None, "Button", None)
-        # Control ID 1 = IDOK ("Open" / "Save")
-        dlg_item = user32.GetDlgItem(hwnd, 1) if hasattr(user32, "GetDlgItem") else ok_btn
+        # Control ID 1 = IDOK ("Open" / "Save") with 64-bit-safe GetDlgItem prototype
+        dlg_item = int(user32.GetDlgItem(hwnd, 1) or 0)
+        ok_btn = int(user32.FindWindowExW(hwnd, None, "Button", None) or 0) if not dlg_item else 0
         btn_hwnd = dlg_item or ok_btn
         if btn_hwnd:
             user32.PostMessageW(btn_hwnd, BM_CLICK, 0, 0)
@@ -117,11 +451,14 @@ def handle_file_dialog_fastpath(
         "tier": "tier2_uia",
         "method": "win32_file_dialog_fastpath",
         "background": True,
+        "edit_hwnd": edit_hwnd or None,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
 
-def _resolve_target_hwnd(title: str | None) -> int:
+def _resolve_target_hwnd(title: str | None, hwnd: int | None = None) -> int:
+    if hwnd:
+        return int(hwnd)
     if title:
         wins = find_windows(title_query=title, visible_only=True)
         if wins:
@@ -129,57 +466,258 @@ def _resolve_target_hwnd(title: str | None) -> int:
     return get_foreground_window()
 
 
-def _uia_find_by_text(root_el: Any, uia: Any, mod: Any, query: str) -> Any | None:
-    """Fast TreeScope_Descendants search by exact Name first, then case-insensitive substring."""
-    cond_exact = uia.CreatePropertyCondition(UIA_NAME_PROPERTY_ID, query)
-    el = root_el.FindFirst(mod.TreeScope_Descendants, cond_exact)
-    if el:
-        return el
-
-    # Bounded fallback walk over interactive controls
-    true_cond = uia.CreateTrueCondition()
-    arr = root_el.FindAll(mod.TreeScope_Descendants, true_cond)
-    q_low = query.lower()
-    count = min(arr.Length, 300) if arr else 0
-    for i in range(count):
-        cand = arr.GetElement(i)
+def _build_cache_request(uia: Any, mod: Any) -> Any:
+    """Create an IUIAutomationCacheRequest pre-fetching all properties needed in 1 COM RPC."""
+    cr = uia.CreateCacheRequest()
+    for prop_id in _CACHE_PROPERTY_IDS:
         try:
-            name = cand.CurrentName or ""
+            cr.AddProperty(prop_id)
         except Exception:
-            continue
-        if q_low in name.lower():
-            return cand
+            pass
+    try:
+        cr.TreeScope = getattr(mod, "TreeScope_Element", 1)
+    except Exception:
+        pass
+    return cr
+
+
+def _element_from_handle_cached(uia: Any, hwnd: int, cache_req: Any) -> Any:
+    if hwnd:
+        if hasattr(uia, "ElementFromHandleBuildCache"):
+            try:
+                return uia.ElementFromHandleBuildCache(hwnd, cache_req)
+            except Exception:
+                pass
+        return uia.ElementFromHandle(hwnd)
+    if hasattr(uia, "GetRootElementBuildCache"):
+        try:
+            return uia.GetRootElementBuildCache(cache_req)
+        except Exception:
+            pass
+    return uia.GetRootElement()
+
+
+def _read_rect_tuple(rc: Any) -> tuple[int, int, int, int] | None:
+    if rc is None:
+        return None
+    try:
+        left = int(rc.left)
+        top = int(rc.top)
+        right = int(rc.right)
+        bottom = int(rc.bottom)
+    except AttributeError:
+        try:
+            # Some mock/VARIANT rectangles are 4-tuples (left, top, width, height) or (l, t, r, b)
+            left, top, right, bottom = int(rc[0]), int(rc[1]), int(rc[2]), int(rc[3])
+        except Exception:
+            return None
+    except Exception:
+        return None
+    if right - left <= 0 or bottom - top <= 0:
+        return None
+    return left, top, right, bottom
+
+
+def _read_cached_bounds(el: Any, is_offscreen: bool = False) -> tuple[int, int, int, int] | None:
+    if is_offscreen:
+        return None
+    try:
+        rc = el.CachedBoundingRectangle
+    except Exception:
+        try:
+            rc = el.CurrentBoundingRectangle
+        except Exception:
+            return None
+    return _read_rect_tuple(rc)
+
+
+def _read_cached_str_prop(el: Any, attr: str, fallback_attr: str | None = None) -> str:
+    try:
+        val = getattr(el, attr)
+        if isinstance(val, str):
+            return val.strip()
+    except Exception:
+        pass
+    if fallback_attr:
+        try:
+            val = getattr(el, fallback_attr)
+            if isinstance(val, str):
+                return val.strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _read_cached_bool_prop(el: Any, attr: str, default: bool = False) -> bool:
+    try:
+        return bool(getattr(el, attr))
+    except Exception:
+        return default
+
+
+def _read_cached_value(el: Any) -> str:
+    try:
+        if hasattr(el, "GetCachedPropertyValueEx"):
+            val = el.GetCachedPropertyValueEx(UIA_VALUE_VALUE_PROPERTY_ID, True)
+            if isinstance(val, str):
+                return val.strip()
+        elif hasattr(el, "GetCachedPropertyValue"):
+            val = el.GetCachedPropertyValue(UIA_VALUE_VALUE_PROPERTY_ID)
+            if isinstance(val, str):
+                return val.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _read_cached_runtime_id(el: Any) -> tuple[int, ...] | None:
+    try:
+        if hasattr(el, "GetCachedPropertyValueEx"):
+            rid = el.GetCachedPropertyValueEx(UIA_RUNTIME_ID_PROPERTY_ID, True)
+        elif hasattr(el, "GetCachedPropertyValue"):
+            rid = el.GetCachedPropertyValue(UIA_RUNTIME_ID_PROPERTY_ID)
+        else:
+            rid = None
+        if isinstance(rid, (tuple, list)) and rid:
+            return tuple(int(x) for x in rid)
+    except Exception:
+        pass
     return None
 
 
 def _get_element_bounds(el: Any) -> tuple[int, int, int, int] | None:
     try:
-        rc = el.CurrentBoundingRectangle
-        w = int(rc.right - rc.left)
-        h = int(rc.bottom - rc.top)
-        if w <= 0 or h <= 0:
-            return None
         if getattr(el, "CurrentIsOffscreen", 0):
             return None
-        return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+        return _read_rect_tuple(el.CurrentBoundingRectangle)
     except Exception:
         return None
 
 
-def _click_uia_sync(hwnd: int, text: str) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    uia, mod = _ensure_uia_client()
-    root = uia.ElementFromHandle(hwnd) if hwnd else uia.GetRootElement()
-    if not root:
-        return {"ok": False, "code": "UIA_NO_ROOT", "error": "Could not acquire UIA root element."}
+def _create_prop_cond_ignore_case(
+    uia: Any,
+    mod: Any,
+    prop_id: int,
+    value: str,
+    match_substring: bool = False,
+) -> Any | None:
+    flags = getattr(mod, "PropertyConditionFlags_IgnoreCase", PROPERTY_CONDITION_FLAGS_IGNORE_CASE)
+    if match_substring:
+        flags |= getattr(mod, "PropertyConditionFlags_MatchSubstring", PROPERTY_CONDITION_FLAGS_MATCH_SUBSTRING)
+    if hasattr(uia, "CreatePropertyConditionEx"):
+        try:
+            return uia.CreatePropertyConditionEx(prop_id, value, flags)
+        except Exception:
+            pass
+    if not match_substring:
+        try:
+            return uia.CreatePropertyCondition(prop_id, value)
+        except Exception:
+            pass
+    return None
 
-    el = _uia_find_by_text(root, uia, mod, text)
-    if not el:
-        return {"ok": False, "code": "UIA_NOT_FOUND", "error": f"UIA element '{text}' not found."}
 
-    bounds = _get_element_bounds(el)
+def _uia_find_by_text(
+    root_el: Any,
+    uia: Any,
+    mod: Any,
+    query: str,
+    deadline: float | None = None,
+    max_depth: int = 8,
+    max_nodes: int = 320,
+) -> Any | None:
+    """Fast case-insensitive C++ property search (Name/AutomationId), then bounded cached BFS fallback."""
+    scope_desc = getattr(mod, "TreeScope_Descendants", 4)
 
-    # Try semantic patterns first (100% background, zero mouse hijacking)
+    # 1. Native C++ case-insensitive exact Name match
+    cond_name = _create_prop_cond_ignore_case(uia, mod, UIA_NAME_PROPERTY_ID, query, match_substring=False)
+    if cond_name is not None:
+        try:
+            el = root_el.FindFirst(scope_desc, cond_name)
+            if el:
+                return el
+        except Exception:
+            pass
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return None
+
+    # 2. Native C++ case-insensitive AutomationId match
+    cond_aid = _create_prop_cond_ignore_case(uia, mod, UIA_AUTOMATION_ID_PROPERTY_ID, query, match_substring=False)
+    if cond_aid is not None:
+        try:
+            el = root_el.FindFirst(scope_desc, cond_aid)
+            if el:
+                return el
+        except Exception:
+            pass
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return None
+
+    # 3. Native C++ case-insensitive substring Name match (Windows 10/11 UIA)
+    cond_sub = _create_prop_cond_ignore_case(uia, mod, UIA_NAME_PROPERTY_ID, query, match_substring=True)
+    if cond_sub is not None:
+        try:
+            el = root_el.FindFirst(scope_desc, cond_sub)
+            if el:
+                return el
+        except Exception:
+            pass
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return None
+
+    # 4. Bounded cached BFS scan over direct children (zero uncached per-node COM RPCs)
+    cache_req = _build_cache_request(uia, mod)
+    true_cond = uia.CreateTrueCondition()
+    scope_children = getattr(mod, "TreeScope_Children", 2)
+    q_low = query.lower()
+    queue: deque[tuple[Any, int]] = deque([(root_el, 0)])
+    visited = 0
+
+    while queue and visited < max_nodes:
+        if deadline is not None and time.perf_counter() >= deadline:
+            return None
+        node, depth = queue.popleft()
+        if depth >= max_depth:
+            continue
+        try:
+            children = node.FindAllBuildCache(scope_children, true_cond, cache_req)
+        except Exception:
+            continue
+        if not children:
+            continue
+        count = int(getattr(children, "Length", 0) or 0)
+        for i in range(count):
+            if deadline is not None and time.perf_counter() >= deadline:
+                return None
+            if visited >= max_nodes:
+                break
+            visited += 1
+            try:
+                cand = children.GetElement(i)
+            except Exception:
+                continue
+            is_offscreen = _read_cached_bool_prop(cand, "CachedIsOffscreen", False)
+            if is_offscreen:
+                continue
+            name = _read_cached_str_prop(cand, "CachedName")
+            aid = _read_cached_str_prop(cand, "CachedAutomationId")
+            if (name and q_low in name.lower()) or (aid and q_low in aid.lower()):
+                return cand
+            try:
+                ctype = int(cand.CachedControlType)
+            except Exception:
+                ctype = 0
+            if depth + 1 < max_depth and ctype not in _LEAF_NON_CONTAINER_TYPES:
+                queue.append((cand, depth + 1))
+
+    return None
+
+
+def _try_invoke_semantic_patterns(el: Any, mod: Any) -> str | None:
+    """Invoke UIA Invoke/Toggle/SelectionItem pattern silently in background; returns pattern name or None."""
     for pat_id, method_name in (
         (UIA_INVOKE_PATTERN_ID, "Invoke"),
         (UIA_TOGGLE_PATTERN_ID, "Toggle"),
@@ -194,16 +732,34 @@ def _click_uia_sync(hwnd: int, text: str) -> dict[str, Any]:
                     unk.QueryInterface(mod.IUIAutomationTogglePattern).Toggle()
                 else:
                     unk.QueryInterface(mod.IUIAutomationSelectionItemPattern).Select()
-                return {
-                    "ok": True,
-                    "tier": "tier2_uia",
-                    "background": True,
-                    "pattern": method_name,
-                    "bounds": list(bounds) if bounds else None,
-                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                }
+                return method_name
         except Exception:
             continue
+    return None
+
+
+def _click_uia_sync(hwnd: int, text: str, deadline: float | None = None) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    uia, mod = _ensure_uia_client()
+    root = uia.ElementFromHandle(hwnd) if hwnd else uia.GetRootElement()
+    if not root:
+        return {"ok": False, "code": "UIA_NO_ROOT", "error": "Could not acquire UIA root element."}
+
+    el = _uia_find_by_text(root, uia, mod, text, deadline=deadline)
+    if not el:
+        return {"ok": False, "code": "UIA_NOT_FOUND", "error": f"UIA element '{text}' not found."}
+
+    bounds = _get_element_bounds(el)
+    method_name = _try_invoke_semantic_patterns(el, mod)
+    if method_name:
+        return {
+            "ok": True,
+            "tier": "tier2_uia",
+            "background": True,
+            "pattern": method_name,
+            "bounds": list(bounds) if bounds else None,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     if bounds is None:
         return {"ok": False, "code": "UIA_NO_BOUNDS", "error": "UIA element has empty or offscreen BoundingRectangle."}
@@ -214,6 +770,91 @@ def _click_uia_sync(hwnd: int, text: str) -> dict[str, Any]:
         "bounds": list(bounds),
         "center_phys": [(bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2],
         "error": "UIA element found with bounds but no semantic Invoke pattern.",
+    }
+
+
+def _click_uia_ref_sync(entry: dict[str, Any], live_el: Any | None) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    ref = str(entry.get("ref", ""))
+    hwnd = int(entry.get("hwnd") or 0)
+    rect = list(entry.get("rect") or [])
+    center_phys = list(entry.get("center_phys") or [])
+    norm_xy = list(entry.get("norm_xy") or [])
+    monitor = int(entry.get("monitor", 0))
+
+    uia, mod = _ensure_uia_client()
+    el = live_el
+
+    # Try semantic pattern on cached live element first (single COM RPC, <1ms)
+    if el is not None:
+        method_name = _try_invoke_semantic_patterns(el, mod)
+        if method_name:
+            fresh_bounds = _get_element_bounds(el) or (tuple(rect) if len(rect) == 4 else None)
+            return {
+                "ok": True,
+                "tier": "tier2_uia",
+                "background": True,
+                "ref": ref,
+                "hwnd": hwnd,
+                "pattern": method_name,
+                "bounds": list(fresh_bounds) if fresh_bounds else rect,
+                "center_phys": center_phys,
+                "norm_xy": norm_xy,
+                "monitor": monitor,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+    # Re-acquire element fast via ElementFromPoint at cached center_phys if live_el was missing/stale
+    if len(center_phys) == 2:
+        try:
+            pt = POINT(int(center_phys[0]), int(center_phys[1]))
+            cand = uia.ElementFromPoint(pt)
+            if cand is not None:
+                expected_name = str(entry.get("name", "")).strip().lower()
+                cand_name = ""
+                try:
+                    cand_name = (cand.CurrentName or "").strip().lower()
+                except Exception:
+                    pass
+                if not expected_name or not cand_name or expected_name == cand_name:
+                    method_name = _try_invoke_semantic_patterns(cand, mod)
+                    if method_name:
+                        fresh_bounds = _get_element_bounds(cand) or (tuple(rect) if len(rect) == 4 else None)
+                        return {
+                            "ok": True,
+                            "tier": "tier2_uia",
+                            "background": True,
+                            "ref": ref,
+                            "hwnd": hwnd,
+                            "pattern": method_name,
+                            "bounds": list(fresh_bounds) if fresh_bounds else rect,
+                            "center_phys": center_phys,
+                            "norm_xy": norm_xy,
+                            "monitor": monitor,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        }
+        except Exception:
+            pass
+
+    if len(rect) == 4 and len(center_phys) == 2:
+        return {
+            "ok": False,
+            "code": "UIA_NO_PATTERN_HAS_BOUNDS",
+            "ref": ref,
+            "hwnd": hwnd,
+            "bounds": rect,
+            "center_phys": center_phys,
+            "norm_xy": norm_xy,
+            "monitor": monitor,
+            "error": f"UIA ref '{ref}' has cached bounds but no semantic Invoke pattern.",
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return {
+        "ok": False,
+        "code": "UIA_NO_BOUNDS",
+        "ref": ref,
+        "error": f"UIA ref '{ref}' has no usable pattern or bounds.",
     }
 
 
@@ -244,24 +885,85 @@ def _type_uia_sync(hwnd: int, text: str) -> dict[str, Any]:
     return {"ok": False, "code": "UIA_VALUE_UNSUPPORTED", "error": "Focused control has no writable ValuePattern."}
 
 
-def _extract_uia_sync(hwnd: int) -> dict[str, Any]:
+def _extract_uia_sync(
+    hwnd: int,
+    max_elements: int = 150,
+    max_depth: int = 8,
+    deadline: float | None = None,
+    partial_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     uia, mod = _ensure_uia_client()
-    root = uia.ElementFromHandle(hwnd) if hwnd else uia.GetRootElement()
+    cache_req = _build_cache_request(uia, mod)
+    root = _element_from_handle_cached(uia, hwnd, cache_req)
     if not root:
         return {"ok": False, "code": "UIA_NO_ROOT", "error": "No UIA root."}
-    arr = root.FindAll(mod.TreeScope_Descendants, uia.CreateTrueCondition())
+
+    true_cond = uia.CreateTrueCondition()
+    scope_children = getattr(mod, "TreeScope_Children", 2)
+
     texts: list[str] = []
     seen: set[str] = set()
-    limit = min(arr.Length, 250) if arr else 0
-    for i in range(limit):
+    queue: deque[tuple[Any, int]] = deque([(root, 0)])
+    max_nodes = max(max_elements * 5, 300)
+    visited = 0
+    partial = False
+    truncated = False
+
+    def _add_text(val: str) -> None:
+        if val and val not in seen and len(texts) < max_elements:
+            seen.add(val)
+            texts.append(val)
+            if partial_state is not None:
+                partial_state["texts"] = list(texts)
+
+    while queue:
+        if deadline is not None and time.perf_counter() >= deadline:
+            partial = True
+            truncated = True
+            break
+        if len(texts) >= max_elements or visited >= max_nodes:
+            truncated = True
+            break
+        node, depth = queue.popleft()
+        if depth >= max_depth:
+            truncated = True
+            continue
         try:
-            name = (arr.GetElement(i).CurrentName or "").strip()
+            children = node.FindAllBuildCache(scope_children, true_cond, cache_req)
         except Exception:
             continue
-        if name and name not in seen:
-            seen.add(name)
-            texts.append(name)
+        if not children:
+            continue
+        count = int(getattr(children, "Length", 0) or 0)
+        for i in range(count):
+            if deadline is not None and time.perf_counter() >= deadline:
+                partial = True
+                truncated = True
+                break
+            if len(texts) >= max_elements or visited >= max_nodes:
+                truncated = True
+                break
+            visited += 1
+            try:
+                cand = children.GetElement(i)
+            except Exception:
+                continue
+            if _read_cached_bool_prop(cand, "CachedIsOffscreen", False):
+                continue
+            name = _read_cached_str_prop(cand, "CachedName")
+            value = _read_cached_value(cand)
+            if name:
+                _add_text(name)
+            if value and value != name:
+                _add_text(value[:400])
+            try:
+                ctype = int(cand.CachedControlType)
+            except Exception:
+                ctype = 0
+            if depth + 1 < max_depth and ctype not in _LEAF_NON_CONTAINER_TYPES:
+                queue.append((cand, depth + 1))
+
     if not texts:
         return {"ok": False, "code": "UIA_EMPTY_TREE", "error": "UIA tree returned no readable names."}
     return {
@@ -269,15 +971,60 @@ def _extract_uia_sync(hwnd: int) -> dict[str, Any]:
         "tier": "tier2_uia",
         "text": "\n".join(texts)[:16000],
         "count": len(texts),
+        "partial": partial,
+        "truncated": truncated,
+        "visited": visited,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
 
-def _run_with_deadline(fn: Any, *args: Any, timeout_ms: int = 80) -> dict[str, Any]:
-    fut = _UIA_EXECUTOR.submit(fn, *args)
+def _rotate_pool_if_saturated(pool_gen: int) -> None:
+    global _UIA_EXECUTOR, _POOL_GENERATION, _STUCK_WORKERS
+    with _POOL_LOCK:
+        if pool_gen != _POOL_GENERATION:
+            return
+        _STUCK_WORKERS += 1
+        if _STUCK_WORKERS >= max(2, _UIA_MAX_WORKERS - 1):
+            old_pool = _UIA_EXECUTOR
+            _POOL_GENERATION += 1
+            _STUCK_WORKERS = 0
+            _UIA_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_UIA_MAX_WORKERS,
+                thread_name_prefix="uia-worker",
+            )
+            try:
+                old_pool.shutdown(wait=False, cancel_futures=False)
+            except Exception:
+                pass
+
+
+def _mark_stuck_finished(pool_gen: int) -> None:
+    global _STUCK_WORKERS
+    with _POOL_LOCK:
+        if pool_gen == _POOL_GENERATION and _STUCK_WORKERS > 0:
+            _STUCK_WORKERS -= 1
+
+
+def _run_with_deadline(
+    fn: Callable[..., dict[str, Any]],
+    *args: Any,
+    timeout_ms: int = 80,
+    partial_rescue: Callable[[], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    with _POOL_LOCK:
+        pool = _UIA_EXECUTOR
+        pool_gen = _POOL_GENERATION
+    fut = pool.submit(fn, *args)
     try:
-        return fut.result(timeout=timeout_ms / 1000.0)
+        return fut.result(timeout=max(0.005, timeout_ms / 1000.0))
     except FutureTimeoutError:
+        if not fut.done():
+            _rotate_pool_if_saturated(pool_gen)
+            fut.add_done_callback(lambda _f, g=pool_gen: _mark_stuck_finished(g))
+        if partial_rescue is not None:
+            rescued = partial_rescue()
+            if rescued is not None:
+                return rescued
         return {
             "ok": False,
             "code": "UIA_TIMEOUT",
@@ -287,82 +1034,198 @@ def _run_with_deadline(fn: Any, *args: Any, timeout_ms: int = 80) -> dict[str, A
         return {"ok": False, "code": "UIA_ERROR", "error": str(exc)}
 
 
-def click_uia(text: str, title: str | None = None, timeout_ms: int = 80) -> dict[str, Any]:
-    hwnd = _resolve_target_hwnd(title)
+def click_uia(
+    text: str,
+    title: str | None = None,
+    timeout_ms: int = 250,
+    hwnd: int | None = None,
+) -> dict[str, Any]:
+    target_hwnd = _resolve_target_hwnd(title, hwnd=hwnd)
+    if target_hwnd:
+        uipi = check_uipi_access(target_hwnd)
+        if not uipi["allowed"]:
+            return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
+    soft_deadline = time.perf_counter() + max(0.02, (timeout_ms * 0.85) / 1000.0)
+    return _run_with_deadline(_click_uia_sync, target_hwnd, text, soft_deadline, timeout_ms=timeout_ms)
+
+
+def click_uia_ref(ref: str, timeout_ms: int = 250) -> dict[str, Any]:
+    """Click a cached UIA snapshot ref (e.g. 'e1') via direct pattern or return cached bounds for Tier 3."""
+    entry, live_el = UIA_REF_CACHE.get_with_element(ref)
+    if entry is None:
+        return {
+            "ok": False,
+            "code": "REF_NOT_FOUND",
+            "ref": ref,
+            "error": f"UIA ref '{ref}' not found or expired. Run snapshot --mode tree first.",
+        }
+    hwnd = int(entry.get("hwnd") or 0)
     if hwnd:
         uipi = check_uipi_access(hwnd)
         if not uipi["allowed"]:
             return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
-    return _run_with_deadline(_click_uia_sync, hwnd, text, timeout_ms=timeout_ms)
+    return _run_with_deadline(_click_uia_ref_sync, entry, live_el, timeout_ms=timeout_ms)
 
 
-def type_uia(text: str, title: str | None = None, timeout_ms: int = 80) -> dict[str, Any]:
-    hwnd = _resolve_target_hwnd(title)
-    if hwnd:
-        uipi = check_uipi_access(hwnd)
+def type_uia(
+    text: str,
+    title: str | None = None,
+    timeout_ms: int = 250,
+    hwnd: int | None = None,
+) -> dict[str, Any]:
+    target_hwnd = _resolve_target_hwnd(title, hwnd=hwnd)
+    if target_hwnd:
+        uipi = check_uipi_access(target_hwnd)
         if not uipi["allowed"]:
             return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
-    return _run_with_deadline(_type_uia_sync, hwnd, text, timeout_ms=timeout_ms)
+    return _run_with_deadline(_type_uia_sync, target_hwnd, text, timeout_ms=timeout_ms)
 
 
-INTERACTIVE_CONTROL_TYPES: dict[int, str] = {
-    50000: "Button",
-    50002: "CheckBox",
-    50003: "ComboBox",
-    50004: "Edit",
-    50005: "Hyperlink",
-    50007: "ListItem",
-    50011: "MenuItem",
-    50013: "RadioButton",
-    50015: "Slider",
-    50019: "TabItem",
-    50024: "TreeItem",
-}
-
-
-def _snapshot_uia_tree_sync(hwnd: int, max_elements: int = 120) -> dict[str, Any]:
-    from scripts.display_mapper import physical_to_norm
+def _snapshot_uia_tree_sync(
+    hwnd: int,
+    max_elements: int = 80,
+    max_depth: int = 8,
+    interactive_only: bool = True,
+    deadline: float | None = None,
+    partial_state: dict[str, Any] | None = None,
+    cancel_event: threading.Event | None = None,
+    cache_generation: int | None = None,
+) -> dict[str, Any]:
+    from scripts.display_mapper import list_monitors, physical_to_norm
 
     t0 = time.perf_counter()
+    # Hoist monitor enumeration ONCE outside the node traversal loop
+    monitors = list_monitors()
+
     uia, mod = _ensure_uia_client()
-    root = uia.ElementFromHandle(hwnd) if hwnd else uia.GetRootElement()
+    cache_req = _build_cache_request(uia, mod)
+    root = _element_from_handle_cached(uia, hwnd, cache_req)
     if not root:
         return {"ok": False, "code": "UIA_NO_ROOT", "error": "No UIA root."}
 
-    arr = root.FindAll(mod.TreeScope_Descendants, uia.CreateTrueCondition())
+    true_cond = uia.CreateTrueCondition()
+    scope_children = getattr(mod, "TreeScope_Children", 2)
+
     elements: list[dict[str, Any]] = []
-    limit = min(arr.Length, 450) if arr else 0
-    for i in range(limit):
-        if len(elements) >= max_elements:
+    cache_records: list[tuple[dict[str, Any], Any]] = []
+    queue: deque[tuple[Any, int]] = deque([(root, 0)])
+    max_nodes = max(max_elements * 6, 320)
+    visited = 0
+    partial = False
+    truncated = False
+
+    def _is_expired() -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        return deadline is not None and time.perf_counter() >= deadline
+
+    while queue:
+        if _is_expired():
+            partial = True
+            truncated = True
             break
-        cand = arr.GetElement(i)
+        if len(elements) >= max_elements or visited >= max_nodes:
+            truncated = True
+            break
+
+        node, depth = queue.popleft()
+        if depth >= max_depth:
+            truncated = True
+            continue
+
         try:
-            ctype = int(cand.CurrentControlType)
+            children = node.FindAllBuildCache(scope_children, true_cond, cache_req)
         except Exception:
             continue
-        role = INTERACTIVE_CONTROL_TYPES.get(ctype)
-        if not role:
+        if not children:
             continue
-        bounds = _get_element_bounds(cand)
-        if not bounds:
-            continue
-        try:
-            name = (cand.CurrentName or "").strip()
-        except Exception:
-            name = ""
-        cx = (bounds[0] + bounds[2]) // 2
-        cy = (bounds[1] + bounds[3]) // 2
-        nx, ny, mon_idx = physical_to_norm(cx, cy)
-        elements.append(
-            {
-                "ref": f"e{len(elements) + 1}",
-                "role": role,
-                "name": name,
-                "norm_xy": [nx, ny],
-                "monitor": mon_idx,
-                "rect": list(bounds),
-            }
-        )
+
+        count = int(getattr(children, "Length", 0) or 0)
+        for i in range(count):
+            if _is_expired():
+                partial = True
+                truncated = True
+                break
+            if len(elements) >= max_elements or visited >= max_nodes:
+                truncated = True
+                break
+
+            visited += 1
+            try:
+                cand = children.GetElement(i)
+            except Exception:
+                continue
+
+            is_offscreen = _read_cached_bool_prop(cand, "CachedIsOffscreen", False)
+            if is_offscreen:
+                # Prune offscreen elements & subtrees immediately
+                continue
+
+            try:
+                ctype = int(cand.CachedControlType)
+            except Exception:
+                continue
+
+            bounds = _read_cached_bounds(cand, is_offscreen=False)
+            name = _read_cached_str_prop(cand, "CachedName")
+            automation_id = _read_cached_str_prop(cand, "CachedAutomationId")
+            is_enabled = _read_cached_bool_prop(cand, "CachedIsEnabled", True)
+            value = _read_cached_value(cand)
+
+            role = INTERACTIVE_CONTROL_TYPES.get(ctype) if interactive_only else CONTROL_TYPE_NAMES.get(ctype, f"Control_{ctype}")
+            should_collect = False
+            if bounds is not None:
+                if interactive_only:
+                    should_collect = role is not None
+                else:
+                    should_collect = (ctype in INTERACTIVE_CONTROL_TYPES) or bool(name) or bool(value) or bool(automation_id)
+
+            if should_collect and bounds is not None and len(elements) < max_elements:
+                cx = (bounds[0] + bounds[2]) // 2
+                cy = (bounds[1] + bounds[3]) // 2
+                nx, ny, mon_idx = physical_to_norm(cx, cy, monitors=monitors)
+                ref_id = f"e{len(elements) + 1}"
+                item: dict[str, Any] = {
+                    "ref": ref_id,
+                    "role": role or CONTROL_TYPE_NAMES.get(ctype, "Control"),
+                    "name": name,
+                    "norm_xy": [nx, ny],
+                    "monitor": mon_idx,
+                    "rect": list(bounds),
+                    "enabled": is_enabled,
+                }
+                if automation_id:
+                    item["automation_id"] = automation_id
+                if value:
+                    item["value"] = value[:200]
+                elements.append(item)
+
+                cache_entry: dict[str, Any] = {
+                    **item,
+                    "hwnd": hwnd,
+                    "control_type": ctype,
+                    "center_phys": [cx, cy],
+                    "runtime_id": _read_cached_runtime_id(cand),
+                }
+                cache_records.append((cache_entry, cand))
+                if partial_state is not None:
+                    partial_state["elements"] = list(elements)
+                    partial_state["cache_records"] = list(cache_records)
+                    partial_state["visited"] = visited
+
+            # Decide whether to descend into this child's subtree
+            if depth + 1 >= max_depth:
+                truncated = True
+                continue
+            if ctype in _LEAF_NON_CONTAINER_TYPES:
+                continue
+            if bounds is None and (depth >= 1 or ctype not in _TRANSPARENT_CONTAINER_TYPES):
+                # Prune zero-area containers
+                continue
+            queue.append((cand, depth + 1))
+
+    if cache_records and (cancel_event is None or not cancel_event.is_set()):
+        UIA_REF_CACHE.replace_snapshot(cache_records, generation=cache_generation)
 
     return {
         "ok": True,
@@ -371,21 +1234,100 @@ def _snapshot_uia_tree_sync(hwnd: int, max_elements: int = 120) -> dict[str, Any
         "hwnd": hwnd,
         "count": len(elements),
         "elements": elements,
+        "partial": partial,
+        "truncated": truncated,
+        "visited": visited,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
 
 def snapshot_uia_tree(
     title: str | None = None,
-    max_elements: int = 120,
-    timeout_ms: int = 100,
+    max_elements: int = 80,
+    timeout_ms: int = 600,
+    hwnd: int | None = None,
+    max_depth: int = 8,
+    interactive_only: bool = True,
 ) -> dict[str, Any]:
-    hwnd = _resolve_target_hwnd(title)
-    if not hwnd:
+    t0 = time.perf_counter()
+    target_hwnd = _resolve_target_hwnd(title, hwnd=hwnd)
+    if not target_hwnd:
         return {"ok": False, "code": "UIA_NO_WINDOW", "error": "No matching visible window for UIA tree snapshot."}
-    return _run_with_deadline(_snapshot_uia_tree_sync, hwnd, max_elements, timeout_ms=timeout_ms)
+
+    # Give BFS cooperative deadline ~85% of budget so it returns cleanly with partial elements before hard cutoff
+    soft_deadline = t0 + max(0.02, (timeout_ms * 0.85) / 1000.0)
+    partial_state: dict[str, Any] = {"elements": [], "cache_records": [], "visited": 0}
+    cancel_event = threading.Event()
+    cache_generation = UIA_REF_CACHE.next_generation()
+
+    def _rescue_partial() -> dict[str, Any] | None:
+        cancel_event.set()
+        elems = partial_state.get("elements") or []
+        if not elems:
+            return None
+        recs = partial_state.get("cache_records") or []
+        if recs:
+            UIA_REF_CACHE.replace_snapshot(recs, generation=cache_generation)
+        return {
+            "ok": True,
+            "tier": "tier2_uia",
+            "mode": "tree",
+            "hwnd": target_hwnd,
+            "count": len(elems),
+            "elements": list(elems),
+            "partial": True,
+            "truncated": True,
+            "visited": int(partial_state.get("visited", len(elems))),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return _run_with_deadline(
+        _snapshot_uia_tree_sync,
+        target_hwnd,
+        max_elements,
+        max_depth,
+        interactive_only,
+        soft_deadline,
+        partial_state,
+        cancel_event,
+        cache_generation,
+        timeout_ms=timeout_ms,
+        partial_rescue=_rescue_partial,
+    )
 
 
-def extract_uia(title: str | None = None, timeout_ms: int = 120) -> dict[str, Any]:
-    hwnd = _resolve_target_hwnd(title)
-    return _run_with_deadline(_extract_uia_sync, hwnd, timeout_ms=timeout_ms)
+def extract_uia(
+    title: str | None = None,
+    timeout_ms: int = 400,
+    hwnd: int | None = None,
+    max_elements: int = 150,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    target_hwnd = _resolve_target_hwnd(title, hwnd=hwnd)
+    soft_deadline = t0 + max(0.02, (timeout_ms * 0.85) / 1000.0)
+    partial_state: dict[str, Any] = {"texts": []}
+
+    def _rescue_partial() -> dict[str, Any] | None:
+        texts = partial_state.get("texts") or []
+        if not texts:
+            return None
+        return {
+            "ok": True,
+            "tier": "tier2_uia",
+            "text": "\n".join(texts)[:16000],
+            "count": len(texts),
+            "partial": True,
+            "truncated": True,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return _run_with_deadline(
+        _extract_uia_sync,
+        target_hwnd,
+        max_elements,
+        8,
+        soft_deadline,
+        partial_state,
+        timeout_ms=timeout_ms,
+        partial_rescue=_rescue_partial,
+    )

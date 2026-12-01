@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 # Base scalar types
@@ -277,12 +278,28 @@ try:
     shcore = ctypes.WinDLL("shcore", use_last_error=True)
 except OSError:
     shcore = None
+try:
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+except OSError:
+    shell32 = None
 
-# Configure key Win32 signatures cleanly for 64-bit pointers
+# Shared callback prototypes (configured once at import time for thread safety)
+WNDENUMPROC = ctypes.WINFUNCTYPE(BOOL, HWND, LPARAM)
+MONITORENUMPROC = ctypes.WINFUNCTYPE(
+    BOOL,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.POINTER(RECT),
+    LPARAM,
+)
+
+# Configure ALL Win32 signatures cleanly at import time for 64-bit pointer & thread safety
 user32.SendInput.argtypes = [UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = UINT
 user32.WindowFromPoint.argtypes = [POINT]
 user32.WindowFromPoint.restype = HWND
+user32.GetAncestor.argtypes = [HWND, UINT]
+user32.GetAncestor.restype = HWND
 user32.GetWindowTextLengthW.argtypes = [HWND]
 user32.GetWindowTextLengthW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -323,8 +340,58 @@ user32.PostMessageW.argtypes = [HWND, UINT, WPARAM, LPARAM]
 user32.PostMessageW.restype = BOOL
 user32.FindWindowExW.argtypes = [HWND, HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowExW.restype = HWND
+user32.GetDlgItem.argtypes = [HWND, ctypes.c_int]
+user32.GetDlgItem.restype = HWND
+user32.EnumWindows.argtypes = [WNDENUMPROC, LPARAM]
+user32.EnumWindows.restype = BOOL
+user32.EnumChildWindows.argtypes = [HWND, WNDENUMPROC, LPARAM]
+user32.EnumChildWindows.restype = BOOL
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.EnumDisplayMonitors.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    MONITORENUMPROC,
+    LPARAM,
+]
+user32.EnumDisplayMonitors.restype = BOOL
 user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFOEXW)]
 user32.GetMonitorInfoW.restype = BOOL
+user32.GetProcessWindowStation.argtypes = []
+user32.GetProcessWindowStation.restype = HANDLE
+user32.GetThreadDesktop.argtypes = [DWORD]
+user32.GetThreadDesktop.restype = HANDLE
+user32.GetUserObjectInformationW.argtypes = [
+    HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    DWORD,
+    ctypes.POINTER(DWORD),
+]
+user32.GetUserObjectInformationW.restype = BOOL
+if hasattr(user32, "SetProcessDpiAwarenessContext"):
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext.restype = BOOL
+if hasattr(user32, "SetProcessDPIAware"):
+    user32.SetProcessDPIAware.argtypes = []
+    user32.SetProcessDPIAware.restype = BOOL
+
+if shcore is not None:
+    if hasattr(shcore, "SetProcessDpiAwareness"):
+        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_long
+    if hasattr(shcore, "GetDpiForMonitor"):
+        shcore.GetDpiForMonitor.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(UINT),
+            ctypes.POINTER(UINT),
+        ]
+        shcore.GetDpiForMonitor.restype = ctypes.c_long
+
+if shell32 is not None and hasattr(shell32, "IsUserAnAdmin"):
+    shell32.IsUserAnAdmin.argtypes = []
+    shell32.IsUserAnAdmin.restype = BOOL
 
 kernel32.OpenProcess.argtypes = [DWORD, BOOL, DWORD]
 kernel32.OpenProcess.restype = HANDLE
@@ -372,6 +439,9 @@ advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, DWORD]
 advapi32.GetSidSubAuthority.restype = ctypes.POINTER(DWORD)
 
 _DPI_INITIALIZED = False
+_SELF_PID: int = int(kernel32.GetCurrentProcessId())
+_SELF_INTEGRITY_LOCK = threading.Lock()
+_SELF_INTEGRITY_CACHE: tuple[int | None, str] | None = None
 
 
 def enable_dpi_awareness() -> str:
@@ -380,9 +450,9 @@ def enable_dpi_awareness() -> str:
     if _DPI_INITIALIZED:
         return "already_initialized"
     try:
-        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        user32.SetProcessDpiAwarenessContext.restype = BOOL
-        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+        if hasattr(user32, "SetProcessDpiAwarenessContext") and user32.SetProcessDpiAwarenessContext(
+            ctypes.c_void_p(-4)
+        ):
             _DPI_INITIALIZED = True
             return "per_monitor_v2"
     except Exception:
@@ -435,10 +505,23 @@ def window_from_point(x: int, y: int) -> int:
     if not hwnd:
         return 0
     # GA_ROOT = 2
-    user32.GetAncestor.argtypes = [HWND, UINT]
-    user32.GetAncestor.restype = HWND
     root = user32.GetAncestor(hwnd, 2)
     return int(root or hwnd)
+
+
+def _get_window_title(hwnd: int) -> str:
+    title_len = user32.GetWindowTextLengthW(hwnd)
+    if title_len <= 0:
+        return ""
+    title_buf = ctypes.create_unicode_buffer(title_len + 2)
+    user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
+    return title_buf.value
+
+
+def _get_window_class(hwnd: int) -> str:
+    cls_buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+    return cls_buf.value
 
 
 def get_process_name(pid: int) -> str:
@@ -469,12 +552,8 @@ def get_window_info(hwnd: int) -> dict[str, Any]:
             "is_iconic": False,
             "is_visible": False,
         }
-    title_len = user32.GetWindowTextLengthW(hwnd)
-    title_buf = ctypes.create_unicode_buffer(max(title_len + 2, 2))
-    user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
-
-    cls_buf = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+    title = _get_window_title(hwnd)
+    cls_name = _get_window_class(hwnd)
 
     pid = DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -484,8 +563,8 @@ def get_window_info(hwnd: int) -> dict[str, Any]:
 
     return {
         "hwnd": int(hwnd),
-        "title": title_buf.value,
-        "class_name": cls_buf.value,
+        "title": title,
+        "class_name": cls_name,
         "pid": int(pid.value),
         "process_name": get_process_name(int(pid.value)),
         "rect": (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
@@ -501,28 +580,59 @@ def find_windows(
     visible_only: bool = True,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
-    enum_proc_t = ctypes.WINFUNCTYPE(BOOL, HWND, LPARAM)
 
     title_l = title_query.lower() if title_query else None
     proc_l = process_query.lower() if process_query else None
     cls_l = class_query.lower() if class_query else None
 
     def _cb(hwnd: int, _lparam: int) -> bool:
-        if visible_only and not user32.IsWindowVisible(hwnd):
+        is_visible = bool(user32.IsWindowVisible(hwnd))
+        if visible_only and not is_visible:
             return True
-        info = get_window_info(hwnd)
-        if title_l and title_l not in info["title"].lower():
+
+        # Filter by title and class BEFORE OpenProcess / QueryFullProcessImageNameW
+        title: str | None = None
+        if title_l is not None:
+            title = _get_window_title(hwnd)
+            if title_l not in title.lower():
+                return True
+
+        cls_name: str | None = None
+        if cls_l is not None:
+            cls_name = _get_window_class(hwnd)
+            if cls_l not in cls_name.lower():
+                return True
+
+        pid = DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_val = int(pid.value)
+        proc_name = get_process_name(pid_val)
+        if proc_l is not None and proc_l not in proc_name.lower():
             return True
-        if proc_l and proc_l not in info["process_name"].lower():
-            return True
-        if cls_l and cls_l not in info["class_name"].lower():
-            return True
-        results.append(info)
+
+        if title is None:
+            title = _get_window_title(hwnd)
+        if cls_name is None:
+            cls_name = _get_window_class(hwnd)
+
+        rect = RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+
+        results.append(
+            {
+                "hwnd": int(hwnd),
+                "title": title,
+                "class_name": cls_name,
+                "pid": pid_val,
+                "process_name": proc_name,
+                "rect": (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)),
+                "is_iconic": bool(user32.IsIconic(hwnd)),
+                "is_visible": is_visible,
+            }
+        )
         return True
 
-    user32.EnumWindows.argtypes = [enum_proc_t, LPARAM]
-    user32.EnumWindows.restype = BOOL
-    user32.EnumWindows(enum_proc_t(_cb), 0)
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
     return results
 
 
@@ -570,8 +680,7 @@ def integrity_label(rid: int | None) -> str:
     return "system"
 
 
-def get_process_integrity_level(pid: int | None = None) -> tuple[int | None, str]:
-    target_pid = pid or int(kernel32.GetCurrentProcessId())
+def _query_process_integrity_level(target_pid: int) -> tuple[int | None, str]:
     h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, target_pid)
     if not h_proc:
         # Access denied when opening higher-integrity or protected process token
@@ -611,9 +720,28 @@ def get_process_integrity_level(pid: int | None = None) -> tuple[int | None, str
         kernel32.CloseHandle(h_proc)
 
 
+def get_current_integrity_level(refresh: bool = False) -> tuple[int | None, str]:
+    """Return cached (rid, label) for the current process, queried once per process."""
+    global _SELF_INTEGRITY_CACHE
+    if not refresh and _SELF_INTEGRITY_CACHE is not None:
+        return _SELF_INTEGRITY_CACHE
+    with _SELF_INTEGRITY_LOCK:
+        if not refresh and _SELF_INTEGRITY_CACHE is not None:
+            return _SELF_INTEGRITY_CACHE
+        res = _query_process_integrity_level(_SELF_PID)
+        _SELF_INTEGRITY_CACHE = res
+        return res
+
+
+def get_process_integrity_level(pid: int | None = None) -> tuple[int | None, str]:
+    if pid is None or int(pid) == _SELF_PID:
+        return get_current_integrity_level()
+    return _query_process_integrity_level(int(pid))
+
+
 def check_uipi_access(target_hwnd: int) -> dict[str, Any]:
     """Check in <1ms whether the current daemon can send UI input to target_hwnd."""
-    cur_rid, cur_label = get_process_integrity_level(None)
+    cur_rid, cur_label = get_current_integrity_level()
     if not target_hwnd:
         return {
             "allowed": True,
@@ -685,9 +813,11 @@ def is_blocked_shortcut(combo: str, force: bool = False) -> tuple[bool, str | No
 def is_process_elevated() -> bool:
     """Return True if the current process has Administrator elevation."""
     try:
+        if shell32 is not None and hasattr(shell32, "IsUserAnAdmin"):
+            return bool(shell32.IsUserAnAdmin() != 0)
         return bool(ctypes.windll.shell32.IsUserAnAdmin() != 0)
     except Exception:
-        rid, _ = get_process_integrity_level(None)
+        rid, _ = get_current_integrity_level()
         return rid is not None and rid >= SECURITY_MANDATORY_HIGH_RID
 
 
@@ -744,19 +874,6 @@ def get_desktop_environment() -> dict[str, Any]:
     winsta_name = ""
     desktop_name = ""
     try:
-        user32.GetProcessWindowStation.argtypes = []
-        user32.GetProcessWindowStation.restype = HANDLE
-        user32.GetThreadDesktop.argtypes = [DWORD]
-        user32.GetThreadDesktop.restype = HANDLE
-        user32.GetUserObjectInformationW.argtypes = [
-            HANDLE,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            DWORD,
-            ctypes.POINTER(DWORD),
-        ]
-        user32.GetUserObjectInformationW.restype = BOOL
-
         hwinsta = user32.GetProcessWindowStation()
         hdesk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
         needed = DWORD(0)

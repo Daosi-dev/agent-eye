@@ -48,6 +48,48 @@ from scripts.win32_core import (
 )
 
 _THREAD_LOCAL = threading.local()
+_SNAP_SEQ_LOCK = threading.Lock()
+_SNAP_SEQ = 0
+MAX_SAVED_SNAPSHOTS = 30
+PNG_FAST_COMPRESS_LEVEL = 1
+
+
+def _next_snap_id() -> str:
+    global _SNAP_SEQ
+    ts = int(time.time() * 1000)
+    with _SNAP_SEQ_LOCK:
+        _SNAP_SEQ = (_SNAP_SEQ + 1) % 100000
+        seq = _SNAP_SEQ
+    return f"{ts}_{seq:05d}"
+
+
+def _prune_snapshots(snap_dir: Path, keep: int = MAX_SAVED_SNAPSHOTS) -> int:
+    """Keep only the newest `keep` snapshot PNG files in snap_dir to prevent unbounded disk growth."""
+    if keep <= 0:
+        return 0
+    try:
+        entries: list[tuple[int, str, Path]] = []
+        for p in snap_dir.iterdir():
+            if not p.is_file() or p.suffix.lower() != ".png":
+                continue
+            try:
+                st = p.stat()
+                entries.append((st.st_mtime_ns, p.name, p))
+            except OSError:
+                continue
+        if len(entries) <= keep:
+            return 0
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        removed = 0
+        for _, _, old_path in entries[keep:]:
+            try:
+                old_path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+    except OSError:
+        return 0
 
 
 class DesktopCaptureUnavailableError(RuntimeError):
@@ -102,6 +144,7 @@ def snapshot(
     window_title: str | None = None,
     grid: bool = True,
     out_path: str | None = None,
+    save_raw: bool = False,
 ) -> dict[str, Any]:
     """Capture screen (or matched window) and optionally render Outer-Ruler 1000x1000 frame."""
     t0 = time.perf_counter()
@@ -142,21 +185,25 @@ def snapshot(
 
     snap_dir = get_state_dir() / "snapshots"
     snap_dir.mkdir(parents=True, exist_ok=True)
-    ts = int(time.time() * 1000)
+    snap_id = _next_snap_id()
 
-    raw_path = snap_dir / f"snap_{ts}_raw.png"
-    pil_img.save(raw_path, format="PNG")
+    raw_path: Path | None = None
+    if save_raw:
+        raw_path = snap_dir / f"snap_{snap_id}_raw.png"
+        pil_img.save(raw_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
 
     final_img = render_outer_ruler_grid(pil_img) if grid else pil_img
-    grid_path = Path(out_path) if out_path else (snap_dir / f"snap_{ts}_grid.png")
+    grid_path = Path(out_path) if out_path else (snap_dir / f"snap_{snap_id}_grid.png")
     grid_path.parent.mkdir(parents=True, exist_ok=True)
-    final_img.save(grid_path, format="PNG")
+    final_img.save(grid_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
+
+    _prune_snapshots(snap_dir, keep=MAX_SAVED_SNAPSHOTS)
 
     return {
         "ok": True,
         "tier": "tier3_vision",
         "image_path": str(grid_path),
-        "raw_image_path": str(raw_path),
+        "raw_image_path": str(raw_path) if raw_path is not None else None,
         "raw_size": [pil_img.width, pil_img.height],
         "output_size": [final_img.width, final_img.height],
         "grid_enabled": grid,
@@ -478,8 +525,9 @@ def drag_vision(
         crop = render_zoom_crop(post_rgb, half, half, radius=85, scale=2)
         snap_dir = get_state_dir() / "snapshots"
         snap_dir.mkdir(parents=True, exist_ok=True)
-        crop_path = snap_dir / f"drag_verify_{int(time.time() * 1000)}.png"
-        crop.save(crop_path, format="PNG")
+        crop_path = snap_dir / f"drag_verify_{_next_snap_id()}.png"
+        crop.save(crop_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
+        _prune_snapshots(snap_dir, keep=MAX_SAVED_SNAPSHOTS)
         result["verify_crop_path"] = str(crop_path)
 
     result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
