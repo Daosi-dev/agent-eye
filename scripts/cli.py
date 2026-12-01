@@ -13,12 +13,21 @@ import sys
 import time
 from typing import Any
 
+_CACHED_INTEGRITY_TAG: str | None = None
+
+_COMPACT_DROP_KEYS = frozenset({"monitors", "desktop_environment", "cdp_pool", "browsers_installed"})
+_REQUIRED_CORE_KEYS = frozenset({"ok", "tier", "elapsed_ms", "code", "error"})
+
 
 def _integrity_tag() -> str:
+    global _CACHED_INTEGRITY_TAG
+    if _CACHED_INTEGRITY_TAG is not None:
+        return _CACHED_INTEGRITY_TAG
     try:
-        return "high" if ctypes.windll.shell32.IsUserAnAdmin() != 0 else "medium"
+        _CACHED_INTEGRITY_TAG = "high" if ctypes.windll.shell32.IsUserAnAdmin() != 0 else "medium"
     except Exception:
-        return "medium"
+        _CACHED_INTEGRITY_TAG = "medium"
+    return _CACHED_INTEGRITY_TAG
 
 
 def _state_dir() -> Path:
@@ -65,15 +74,16 @@ def _read_session_key(tag: str | None = None) -> str:
 
 
 def _send_rpc(cmd: str, args: dict[str, Any], debug: bool = False, timeout: float = 30.0) -> dict[str, Any]:
-    info = _read_daemon_info()
-    key = _read_session_key()
+    tag = _integrity_tag()
+    info = _read_daemon_info(tag)
+    key = _read_session_key(tag)
     if not info or not key:
         raise ConnectionError("Daemon not initialized.")
     host = str(info.get("host", "127.0.0.1"))
     port = int(info["port"])
     with socket.create_connection((host, port), timeout=timeout) as sock:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        payload = json.dumps({"key": key, "cmd": cmd, "args": args, "debug": debug}, ensure_ascii=False) + "\n"
+        payload = json.dumps({"key": key, "cmd": cmd, "args": args, "debug": debug}, ensure_ascii=False, separators=(",", ":")) + "\n"
         sock.sendall(payload.encode("utf-8"))
         chunks: list[bytes] = []
         while True:
@@ -124,6 +134,21 @@ def _ensure_daemon_running() -> dict[str, Any] | None:
     return None
 
 
+def _send_rpc_with_autostart(cmd: str, args: dict[str, Any], debug: bool = False, timeout: float = 30.0) -> dict[str, Any]:
+    """Direct-RPC-first fast path: avoids pre-flight ping TCP handshake on every warm CLI call."""
+    try:
+        return _send_rpc(cmd, args, debug=debug, timeout=timeout)
+    except (ConnectionError, OSError):
+        if not _ensure_daemon_running():
+            return {"ok": False, "code": "DAEMON_UNAVAILABLE", "error": "Could not start or reach bridge_daemon."}
+        try:
+            return _send_rpc(cmd, args, debug=debug, timeout=timeout)
+        except Exception as exc:
+            return {"ok": False, "code": "RPC_ERROR", "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "code": "RPC_ERROR", "error": str(exc)}
+
+
 def _handle_daemon_cmd(action: str) -> dict[str, Any]:
     if action == "status":
         try:
@@ -154,15 +179,99 @@ def _handle_daemon_cmd(action: str) -> dict[str, Any]:
     return {"ok": False, "code": "INVALID_ACTION", "error": f"Unknown daemon action: {action}"}
 
 
+def _handle_tray_cmd(action: str) -> dict[str, Any]:
+    """Lazily wire `cli.py tray start|stop|status` to scripts.tray_icon."""
+    from scripts.tray_icon import tray_start, tray_status, tray_stop
+
+    if action == "start":
+        return tray_start()
+    if action == "stop":
+        return tray_stop()
+    if action == "status":
+        return tray_status()
+    return {"ok": False, "code": "INVALID_ACTION", "error": f"Unknown tray action: {action}"}
+
+
+def _load_batch_steps(steps_arg: str | None, steps_file: str | None) -> tuple[list[Any] | None, dict[str, Any] | None]:
+    """Parse batch steps from --steps-file, @path/to/steps.json, existing file path, or inline JSON string."""
+    if steps_file:
+        p = Path(steps_file)
+        if not p.exists() or not p.is_file():
+            return None, {"ok": False, "code": "STEPS_FILE_NOT_FOUND", "error": f"Steps file not found: {steps_file}"}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": f"Invalid JSON in '{steps_file}': {exc}"}
+        if not isinstance(data, list):
+            return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": "Batch steps JSON must be a list."}
+        return data, None
+
+    if not steps_arg:
+        return None, {"ok": False, "code": "MISSING_STEPS", "error": "Provide --steps '<json>' (or @file.json) or --steps-file <path>."}
+
+    raw = str(steps_arg).strip()
+    if raw.startswith("@"):
+        fpath = raw[1:].strip()
+        p = Path(fpath)
+        if not p.exists() or not p.is_file():
+            return None, {"ok": False, "code": "STEPS_FILE_NOT_FOUND", "error": f"Steps file not found: {fpath}"}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": f"Invalid JSON in '{fpath}': {exc}"}
+        if not isinstance(data, list):
+            return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": "Batch steps JSON must be a list."}
+        return data, None
+
+    # Support legacy plain file path passed via --steps path/to/steps.json
+    if not raw.startswith("[") and not raw.startswith("{"):
+        p = Path(raw)
+        if p.exists() and p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8-sig"))
+            except Exception as exc:
+                return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": f"Invalid JSON in '{raw}': {exc}"}
+            if not isinstance(data, list):
+                return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": "Batch steps JSON must be a list."}
+            return data, None
+
+    try:
+        data = json.loads(raw)
+    except Exception as exc:
+        return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": f"Invalid steps JSON: {exc}"}
+    if not isinstance(data, list):
+        return None, {"ok": False, "code": "INVALID_STEPS_JSON", "error": "Batch steps JSON must be a list."}
+    return data, None
+
+
+def _format_output(out: dict[str, Any], compact: bool = False) -> str:
+    payload = out
+    if compact:
+        payload = {
+            k: v
+            for k, v in out.items()
+            if k in _REQUIRED_CORE_KEYS or (k not in _COMPACT_DROP_KEYS and v is not None)
+        }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def build_parser() -> argparse.ArgumentParser:
+    # Subparser shared flags use SUPPRESS so flags placed before OR after the subcommand never overwrite each other
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--debug", action="store_true", help="Enable HUD telemetry for this command.")
+    common.add_argument("--debug", action="store_true", default=argparse.SUPPRESS, help="Enable HUD telemetry for this command.")
+    common.add_argument("--cdp-port", type=int, default=argparse.SUPPRESS, help="Explicit browser CDP debugging port.")
+    common.add_argument("--cdp-url", type=str, default=argparse.SUPPRESS, help="Explicit browser CDP HTTP or WebSocket URL.")
+    common.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="Emit compact concise JSON output.")
 
     parser = argparse.ArgumentParser(
         prog="antigravity-control",
         description="Fast hybrid Windows & Browser control CLI backed by a Warm Daemon.",
-        parents=[common],
     )
+    parser.add_argument("--debug", action="store_true", default=False, help="Enable HUD telemetry for this command.")
+    parser.add_argument("--cdp-port", type=int, default=None, help="Explicit browser CDP debugging port.")
+    parser.add_argument("--cdp-url", type=str, default=None, help="Explicit browser CDP HTTP or WebSocket URL.")
+    parser.add_argument("--compact", action="store_true", default=False, help="Emit compact concise JSON output.")
+
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", parents=[common], help="Inspect DPI, monitors, browsers, OCR, UIA, and daemon latency.")
@@ -170,14 +279,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_daemon = sub.add_parser("daemon", parents=[common], help="Manage background Warm Daemon.")
     p_daemon.add_argument("action", choices=["start", "stop", "status", "restart"])
 
-    p_snap = sub.add_parser("snapshot", parents=[common], help="Capture screenshot (vision/tree/auto) with Outer-Ruler 1000x1000 grid.")
+    p_tray = sub.add_parser("tray", parents=[common], help="Manage lightweight native Windows System Tray companion.")
+    p_tray.add_argument("action", choices=["start", "stop", "status"])
+
+    p_snap = sub.add_parser("snapshot", parents=[common], help="Capture DOM refs (dom), UIA tree (tree), Vision screenshot, or smart auto.")
     p_snap.add_argument("--monitor", type=int, default=0)
     p_snap.add_argument("--window", type=str, default=None)
-    p_snap.add_argument("--mode", choices=["auto", "vision", "tree"], default="vision")
+    p_snap.add_argument("--mode", choices=["auto", "dom", "tree", "vision"], default="vision")
     p_snap.add_argument("--no-grid", action="store_true")
+    p_snap.add_argument("--save-raw", action="store_true")
+    p_snap.add_argument("--max-elements", type=int, default=150)
+    p_snap.add_argument("--max-depth", type=int, default=8)
     p_snap.add_argument("--out", type=str, default=None)
 
     def _add_click_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--ref", type=str, default=None, help="Cached snapshot element ref (e.g. b1 or e1).")
         p.add_argument("--text", type=str, default=None)
         p.add_argument("--selector", type=str, default=None)
         p.add_argument("--title", type=str, default=None)
@@ -190,7 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-restore-cursor", action="store_true")
         p.add_argument("--no-snapshot-on-fail", action="store_true")
 
-    p_click = sub.add_parser("click", parents=[common], help="Click via smart capability routing (CDP/UIA/OCR/Vision).")
+    p_click = sub.add_parser("click", parents=[common], help="Click via smart capability routing (Ref/CDP/UIA/OCR/Vision).")
     _add_click_args(p_click)
 
     p_dclick = sub.add_parser("double_click", parents=[common], help="Double-click via smart routing.")
@@ -211,40 +327,99 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_type = sub.add_parser("type", parents=[common], help="Input Unicode/Vietnamese text cleanly.")
     p_type.add_argument("--text", type=str, required=True)
+    p_type.add_argument("--ref", type=str, default=None)
     p_type.add_argument("--selector", type=str, default=None)
     p_type.add_argument("--title", type=str, default=None)
     p_type.add_argument("--human", action="store_true")
     p_type.add_argument("--no-clipboard", action="store_true")
     p_type.add_argument("--enter", action="store_true")
 
+    p_fill = sub.add_parser("fill", parents=[common], help="Clear and fill an input/textarea via CDP (React/Vue/Angular compatible) or UIA ref.")
+    p_fill.add_argument("--selector", type=str, default=None)
+    p_fill.add_argument("--ref", type=str, default=None)
+    p_fill.add_argument("--text", type=str, required=True)
+    p_fill.add_argument("--no-clear", action="store_true")
+    p_fill.add_argument("--enter", action="store_true")
+    p_fill.add_argument("--title", type=str, default=None)
+
+    p_hover = sub.add_parser("hover", parents=[common], help="Hover over an element (--ref/--selector) or coordinates (--x/--y).")
+    p_hover.add_argument("--selector", type=str, default=None)
+    p_hover.add_argument("--ref", type=str, default=None)
+    p_hover.add_argument("--x", type=float, default=None)
+    p_hover.add_argument("--y", type=float, default=None)
+    p_hover.add_argument("--monitor", type=int, default=0)
+    p_hover.add_argument("--title", type=str, default=None)
+
+    p_select = sub.add_parser("select", parents=[common], help="Select an option in a browser <select> by --value or --label.")
+    p_select.add_argument("--selector", type=str, default=None)
+    p_select.add_argument("--ref", type=str, default=None)
+    p_select.add_argument("--value", type=str, default=None)
+    p_select.add_argument("--label", type=str, default=None)
+
+    p_press = sub.add_parser("press", parents=[common], help="Press a key or key combo (e.g. Enter, Escape, Tab, Control+a).")
+    p_press.add_argument("--key", type=str, required=True)
+    p_press.add_argument("--title", type=str, default=None)
+    p_press.add_argument("--force", action="store_true")
+
     p_hotkey = sub.add_parser("hotkey", parents=[common], help="Send hardware scan-code hotkey combination.")
     p_hotkey.add_argument("--keys", type=str, required=True)
     p_hotkey.add_argument("--title", type=str, default=None)
     p_hotkey.add_argument("--force", action="store_true")
 
-    p_scroll = sub.add_parser("scroll", parents=[common], help="Scroll horizontally or vertically.")
-    p_scroll.add_argument("--dy", type=int, default=-3)
-    p_scroll.add_argument("--dx", type=int, default=0)
+    p_scroll = sub.add_parser("scroll", parents=[common], help="Scroll horizontally or vertically (supports --ref / --selector).")
+    p_scroll.add_argument("--dy", type=int, default=None)
+    p_scroll.add_argument("--dx", type=int, default=None)
+    p_scroll.add_argument("--delta-y", type=int, default=None)
+    p_scroll.add_argument("--delta-x", type=int, default=None)
     p_scroll.add_argument("--x", type=float, default=None)
     p_scroll.add_argument("--y", type=float, default=None)
     p_scroll.add_argument("--monitor", type=int, default=0)
+    p_scroll.add_argument("--ref", type=str, default=None)
     p_scroll.add_argument("--selector", type=str, default=None)
     p_scroll.add_argument("--title", type=str, default=None)
 
     p_extract = sub.add_parser("extract", parents=[common], help="Extract DOM text, UIA text, or WinRT OCR lines.")
+    p_extract.add_argument("--ref", type=str, default=None)
     p_extract.add_argument("--selector", type=str, default=None)
     p_extract.add_argument("--title", type=str, default=None)
     p_extract.add_argument("--monitor", type=int, default=0)
     p_extract.add_argument("--ocr", action="store_true")
     p_extract.add_argument("--image", type=str, default=None)
 
-    p_browser = sub.add_parser("open_browser", parents=[common], help="Launch Chrome/Edge with persistent automation profile & CDP.")
+    p_browser = sub.add_parser("open_browser", parents=[common], help="Launch Chrome/Edge/Brave with persistent automation profile & CDP.")
     p_browser.add_argument("--url", type=str, default="about:blank")
     p_browser.add_argument("--browser", choices=["chrome", "edge", "brave", "auto"], default="auto")
+    p_browser.add_argument("--port", type=int, default=9222)
     p_browser.add_argument("--headless", action="store_true")
 
+    p_nav = sub.add_parser("navigate", parents=[common], help="Navigate active browser tab to URL via CDP.")
+    p_nav.add_argument("--url", type=str, required=True)
+    p_nav.add_argument("--wait-until", choices=["load", "domcontentloaded", "none"], default="load")
+    p_nav.add_argument("--timeout-ms", type=int, default=10000)
+
+    sub.add_parser("back", parents=[common], help="Navigate backward in active browser tab.")
+    sub.add_parser("forward", parents=[common], help="Navigate forward in active browser tab.")
+
+    p_reload = sub.add_parser("reload", parents=[common], help="Reload active browser tab.")
+    p_reload.add_argument("--ignore-cache", action="store_true")
+    p_reload.add_argument("--wait-until", choices=["load", "domcontentloaded", "none"], default="load")
+    p_reload.add_argument("--timeout-ms", type=int, default=10000)
+
+    p_tabs = sub.add_parser("tabs", parents=[common], help="List, create, switch, or close browser tabs via CDP.")
+    p_tabs.add_argument("--new", type=str, nargs="?", const="about:blank", default=None, help="Open a new tab with optional URL.")
+    p_tabs.add_argument("--switch", type=str, default=None, help="Switch active tab by target ID, 0-based index, or title/URL query.")
+    p_tabs.add_argument("--close", type=str, nargs="?", const="", default=None, help="Close tab by ID/index/query (or active tab if omitted).")
+
+    p_eval = sub.add_parser("eval", parents=[common], help="Evaluate JavaScript expression in active browser tab via CDP.")
+    p_eval.add_argument("--expr", type=str, required=True)
+
+    p_bshot = sub.add_parser("browser_screenshot", parents=[common], help="Capture background-safe browser PNG via CDP Page.captureScreenshot.")
+    p_bshot.add_argument("--out", type=str, default=None)
+    p_bshot.add_argument("--full-page", action="store_true")
+
     p_batch = sub.add_parser("batch", parents=[common], help="Execute a multi-step action pipeline in one call.")
-    p_batch.add_argument("--steps", type=str, required=True, help="JSON array string or path to .json file.")
+    p_batch.add_argument("--steps", type=str, default=None, help="JSON array string, @path/to/steps.json, or path to .json file.")
+    p_batch.add_argument("--steps-file", type=str, default=None, help="Path to JSON file containing batch steps array.")
     p_batch.add_argument("--continue-on-error", action="store_true")
 
     p_hud = sub.add_parser("hud", parents=[common], help="Control optional click-through Visual Debug HUD.")
@@ -268,9 +443,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_close.add_argument("--title", type=str, default=None)
     p_close.add_argument("--hwnd", type=int, default=None)
 
-    p_wait = sub.add_parser("wait", parents=[common], help="Wait for a window title or WinRT OCR text on screen.")
+    p_wait = sub.add_parser("wait", parents=[common], help="Wait for window title, OCR text, browser selector, or URL substring.")
     p_wait.add_argument("--window", type=str, default=None)
     p_wait.add_argument("--text", type=str, default=None)
+    p_wait.add_argument("--selector", type=str, default=None)
+    p_wait.add_argument("--url", type=str, default=None)
     p_wait.add_argument("--monitor", type=int, default=0)
     p_wait.add_argument("--timeout-ms", type=int, default=3000)
 
@@ -286,22 +463,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     debug = bool(getattr(args, "debug", False))
+    compact = bool(getattr(args, "compact", False))
 
     if args.command == "daemon":
         out = _handle_daemon_cmd(args.action)
         out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
-        print(json.dumps(out, ensure_ascii=False))
+        print(_format_output(out, compact=compact))
         return 0 if out.get("ok") else 1
 
-    if not _ensure_daemon_running():
-        out = {"ok": False, "code": "DAEMON_UNAVAILABLE", "error": "Could not start or reach bridge_daemon."}
-        print(json.dumps(out, ensure_ascii=False))
-        return 1
+    if args.command == "tray":
+        out = _handle_tray_cmd(args.action)
+        out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+        print(_format_output(out, compact=compact))
+        return 0 if out.get("ok") else 1
 
     cmd = args.command
     payload_args: dict[str, Any] = vars(args).copy()
     payload_args.pop("command", None)
     payload_args.pop("debug", None)
+    payload_args.pop("compact", None)
 
     if cmd == "double_click":
         cmd = "click"
@@ -310,20 +490,17 @@ def main(argv: list[str] | None = None) -> int:
         cmd = "click"
         payload_args["button"] = "right"
     elif cmd == "batch":
-        raw_steps = payload_args["steps"]
-        step_path = Path(raw_steps)
-        if step_path.exists() and step_path.is_file():
-            payload_args["steps"] = json.loads(step_path.read_text(encoding="utf-8"))
-        else:
-            payload_args["steps"] = json.loads(raw_steps)
+        steps_list, err = _load_batch_steps(payload_args.pop("steps", None), payload_args.pop("steps_file", None))
+        if err is not None:
+            err["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+            print(_format_output(err, compact=compact))
+            return 1
+        payload_args["steps"] = steps_list
 
-    try:
-        out = _send_rpc(cmd, payload_args, debug=debug)
-    except Exception as exc:
-        out = {"ok": False, "code": "RPC_ERROR", "error": str(exc)}
-
+    # Direct RPC first — avoids pre-flight ping TCP handshake on every warm call
+    out = _send_rpc_with_autostart(cmd, payload_args, debug=debug)
     out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
-    print(json.dumps(out, ensure_ascii=False))
+    print(_format_output(out, compact=compact))
     return 0 if out.get("ok") else 1
 
 

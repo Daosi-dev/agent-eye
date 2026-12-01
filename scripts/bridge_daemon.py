@@ -143,7 +143,50 @@ class _RequestHandler(socketserver.StreamRequestHandler):
         self.wfile.flush()
 
 
+def _prewarm_engines(shutdown_event: threading.Event | None = None) -> dict[str, bool]:
+    """Warm UIA COM client and persistent WinRT OCR worker cleanly in the background."""
+    warmed = {"uia": False, "ocr": False}
+    if shutdown_event is not None and shutdown_event.is_set():
+        return warmed
+
+    try:
+        from scripts.engines import tier2_uia
+
+        warm_uia = getattr(tier2_uia, "warm_uia_client", None)
+        if callable(warm_uia):
+            warmed["uia"] = bool(warm_uia())
+    except Exception:
+        pass
+
+    if shutdown_event is not None and shutdown_event.is_set():
+        return warmed
+
+    try:
+        from scripts.engines import tier25_ocr
+
+        warm_ocr = getattr(tier25_ocr, "warm_ocr_worker", None)
+        if callable(warm_ocr):
+            warmed["ocr"] = bool(warm_ocr())
+    except Exception:
+        pass
+
+    return warmed
+
+
+def _start_prewarm_thread(shutdown_event: threading.Event | None = None) -> threading.Thread:
+    """Spawn a non-blocking daemon thread to pre-warm UIA and WinRT OCR engines."""
+    t = threading.Thread(
+        target=_prewarm_engines,
+        args=(shutdown_event,),
+        name="daemon-prewarm",
+        daemon=True,
+    )
+    t.start()
+    return t
+
+
 def run_daemon(port: int = 0) -> None:
+    from scripts.engines import tier1_browser
     from scripts.fallback_router import FallbackRouter
 
     session_key = ensure_session_key()
@@ -166,11 +209,21 @@ def run_daemon(port: int = 0) -> None:
         encoding="utf-8",
     )
 
+    # Non-blocking pre-warm right after socket bind so CLI ping returns immediately
+    _start_prewarm_thread(server.shutdown_event)
+
     try:
         server.serve_forever(poll_interval=0.1)
     finally:
+        server.shutdown_event.set()
         try:
             router.close()
+        except Exception:
+            pass
+        try:
+            close_pool = getattr(tier1_browser, "close_cdp_pool", None)
+            if callable(close_pool):
+                close_pool()
         except Exception:
             pass
         try:
