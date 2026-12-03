@@ -23,12 +23,18 @@ Instead of forcing AI agents to burn 4–7 seconds per click on blind vision loo
 
 ---
 
-## Launch Film (60fps Motion Graphics Preview)
+## Launch Film (1080p 60fps Stereo — Plays Inline)
 
-![Agent-Eye 60fps Launch Film Preview](media/agent-eye-preview.webp)
+https://github.com/user-attachments/assets/2706e7e9-fea5-468a-abdd-3c417a5b6ad9
 
-> **▶ [Watch Full 1080p 60fps Launch Film with 48kHz Stereo Audio (Instant Browser Stream)](https://daosi-dev.github.io/agent-eye/)** — rendered natively with Google Skia C++ & SciPy DSP in [`motion_studio/`](motion_studio/).
-> *Curious why this README uses an inline animated WebP + GitHub Pages instead of a raw `.mp4` download link? See [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md).*
+> **▶ [Open Full-Screen Showcase & Chapter Player](https://daosi-dev.github.io/agent-eye/)** — 32s 1080p 60fps 48kHz Stereo launch film rendered natively with Google Skia C++ & SciPy DSP in [`motion_studio/`](motion_studio/).
+>
+> <details>
+> <summary>Silent Animated WebP Preview (for offline / local IDE Markdown viewers)</summary>
+>
+> ![Agent-Eye 60fps Launch Film Preview](media/agent-eye-preview.webp)
+>
+> </details>
 
 ---
 

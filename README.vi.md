@@ -23,12 +23,18 @@ Thay vì để AI agent tốn 4–7 giây mỗi cú click bằng vòng lặp ch�
 
 ---
 
-## Phim Giới Thiệu (Xem Trước 60fps Motion Graphics Trực Tiếp)
+## Phim Giới Thiệu (1080p 60fps Âm Thanh Stereo — Phát Trực Tiếp)
 
-![Xem trước Phim Giới Thiệu 60fps của Agent-Eye](media/agent-eye-preview.webp)
+https://github.com/user-attachments/assets/2706e7e9-fea5-468a-abdd-3c417a5b6ad9
 
-> **▶ [Xem Bản Đầy Đủ 1080p 60fps Có Âm Thanh Stereo 48kHz (Phát Trực Tiếp Trên Trình Duyệt)](https://daosi-dev.github.io/agent-eye/)** — dựng nguyên bản bằng Google Skia C++ & SciPy DSP trong [`motion_studio/`](motion_studio/).
-> *Tìm hiểu lý do README dùng WebP động phát trực tiếp + GitHub Pages thay vì link `.mp4` ép tải xuống: xem [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md).*
+> **▶ [Mở Trình Phát Toàn Màn Hình Kèm Mục Lục Chương](https://daosi-dev.github.io/agent-eye/)** — phim giới thiệu 32 giây 1080p 60fps âm thanh Stereo 48kHz dựng nguyên bản bằng Google Skia C++ & SciPy DSP trong [`motion_studio/`](motion_studio/).
+>
+> <details>
+> <summary>Bản xem trước WebP động không tiếng (dành cho trình xem Markdown offline / IDE)</summary>
+>
+> ![Xem trước Phim Giới Thiệu 60fps của Agent-Eye](media/agent-eye-preview.webp)
+>
+> </details>
 
 ---
 
