@@ -5,6 +5,8 @@ Pure stdlib + sqlite3 only (no pydantic/fastapi). Windows-first Python 3.10+.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -27,82 +29,36 @@ RISK_READ_ONLY = "read-only"
 RISK_MUTATING = "mutating"
 RISK_UNCERTAIN = "uncertain"
 
-# Transient request fields excluded from idempotency request fingerprints
-TRANSIENT_FINGERPRINT_KEYS = frozenset(
-    {"request_id", "idempotency_key", "debug", "compact"}
-)
+TRANSIENT_FINGERPRINT_KEYS = frozenset({"request_id", "idempotency_key", "debug", "compact"})
 
 # Error taxonomy: code -> (retryable, uncertain, exit_code)
+_ERR_STATIC = (
+    "INTERNAL_ERROR", "UNKNOWN_COMMAND", "UNKNOWN_BATCH_ACTION", "INVALID_JSON",
+    "INVALID_STEPS_JSON", "INVALID_ACTION", "INVALID_ELEMENT", "INVALID_SHORTCUT",
+    "INVALID_PATH", "INVALID_STATE_ID", "MISSING_TARGET", "MISSING_KEY",
+    "MISSING_EXPRESSION", "MISSING_OPTION", "MISSING_STEPS", "MISSING_URL",
+    "REF_NOT_FOUND", "WINDOW_NOT_FOUND", "ELEMENT_NOT_FOUND", "ELEMENT_NOT_EDITABLE",
+    "OPTION_NOT_FOUND", "TAB_NOT_FOUND", "DIALOG_EDIT_NOT_FOUND", "STEPS_FILE_NOT_FOUND",
+    "ARCHIVE_NOT_FOUND", "FILE_NOT_FOUND", "OCR_TEXT_NOT_FOUND", "NO_BROWSER_FOUND",
+    "NO_CDP_ENDPOINT", "JS_EVAL_ERROR", "PROTECTED_PROCESS", "BLOCKED_SHORTCUT",
+    "AUTH_FAILED", "UIA_VALUE_UNSUPPORTED", "UIA_NO_WINDOW", "UIA_NO_ROOT",
+    "UIA_NO_BOUNDS", "UIA_NO_PATTERN_HAS_BOUNDS", "UIA_NOT_FOUND", "OCR_UNAVAILABLE",
+    "UNKNOWN_KEY", "COMMAND_FAILED", "FILE_EXISTS_OVERWRITE_REQUIRED",
+    "PATH_TRAVERSAL_BLOCKED", "SYMLINK_BLOCKED", "OPERATION_NOT_FOUND",
+    "IDEMPOTENCY_CONFLICT",
+)
+_ERR_RETRYABLE = (
+    "LAUNCH_FAILED", "NAVIGATION_FAILED", "NEW_TAB_FAILED", "CLOSE_TAB_FAILED",
+    "SCREENSHOT_FAILED", "DESKTOP_CAPTURE_UNAVAILABLE", "UIA_EMPTY_TREE", "UIA_ERROR",
+    "OCR_WORKER_CRASH", "CLIPBOARD_LOCKED", "CDP_ERROR", "CDP_CONNECTION_ERROR",
+    "CDP_START_TIMEOUT", "DAEMON_START_FAILED", "DAEMON_UNAVAILABLE", "HUD_START_TIMEOUT",
+    "COMMAND_TIMEOUT", "WAIT_TIMEOUT", "WAIT_TEXT_TIMEOUT", "WAIT_WINDOW_TIMEOUT",
+)
+
 ERROR_META: dict[str, tuple[bool, bool, int]] = {
-    # Exit 1: normal errors
-    "INTERNAL_ERROR": (False, False, EXIT_ERROR),
-    "UNKNOWN_COMMAND": (False, False, EXIT_ERROR),
-    "UNKNOWN_BATCH_ACTION": (False, False, EXIT_ERROR),
-    "INVALID_JSON": (False, False, EXIT_ERROR),
-    "INVALID_STEPS_JSON": (False, False, EXIT_ERROR),
-    "INVALID_ACTION": (False, False, EXIT_ERROR),
-    "INVALID_ELEMENT": (False, False, EXIT_ERROR),
-    "INVALID_SHORTCUT": (False, False, EXIT_ERROR),
-    "INVALID_PATH": (False, False, EXIT_ERROR),
-    "INVALID_STATE_ID": (False, False, EXIT_ERROR),
-    "MISSING_TARGET": (False, False, EXIT_ERROR),
-    "MISSING_KEY": (False, False, EXIT_ERROR),
-    "MISSING_EXPRESSION": (False, False, EXIT_ERROR),
-    "MISSING_OPTION": (False, False, EXIT_ERROR),
-    "MISSING_STEPS": (False, False, EXIT_ERROR),
-    "MISSING_URL": (False, False, EXIT_ERROR),
-    "REF_NOT_FOUND": (False, False, EXIT_ERROR),
-    "WINDOW_NOT_FOUND": (False, False, EXIT_ERROR),
-    "ELEMENT_NOT_FOUND": (False, False, EXIT_ERROR),
-    "ELEMENT_NOT_EDITABLE": (False, False, EXIT_ERROR),
-    "OPTION_NOT_FOUND": (False, False, EXIT_ERROR),
-    "TAB_NOT_FOUND": (False, False, EXIT_ERROR),
-    "DIALOG_EDIT_NOT_FOUND": (False, False, EXIT_ERROR),
-    "STEPS_FILE_NOT_FOUND": (False, False, EXIT_ERROR),
-    "ARCHIVE_NOT_FOUND": (False, False, EXIT_ERROR),
-    "FILE_NOT_FOUND": (False, False, EXIT_ERROR),
-    "OCR_TEXT_NOT_FOUND": (False, False, EXIT_ERROR),
-    "NO_BROWSER_FOUND": (False, False, EXIT_ERROR),
-    "NO_CDP_ENDPOINT": (False, False, EXIT_ERROR),
-    "LAUNCH_FAILED": (True, False, EXIT_ERROR),
-    "NAVIGATION_FAILED": (True, False, EXIT_ERROR),
-    "NEW_TAB_FAILED": (True, False, EXIT_ERROR),
-    "CLOSE_TAB_FAILED": (True, False, EXIT_ERROR),
-    "SCREENSHOT_FAILED": (True, False, EXIT_ERROR),
-    "JS_EVAL_ERROR": (False, False, EXIT_ERROR),
-    "PROTECTED_PROCESS": (False, False, EXIT_ERROR),
-    "BLOCKED_SHORTCUT": (False, False, EXIT_ERROR),
-    "DESKTOP_CAPTURE_UNAVAILABLE": (True, False, EXIT_ERROR),
-    "AUTH_FAILED": (False, False, EXIT_ERROR),
-    "UIA_VALUE_UNSUPPORTED": (False, False, EXIT_ERROR),
-    "UIA_NO_WINDOW": (False, False, EXIT_ERROR),
-    "UIA_NO_ROOT": (False, False, EXIT_ERROR),
-    "UIA_NO_BOUNDS": (False, False, EXIT_ERROR),
-    "UIA_NO_PATTERN_HAS_BOUNDS": (False, False, EXIT_ERROR),
-    "UIA_NOT_FOUND": (False, False, EXIT_ERROR),
-    "UIA_EMPTY_TREE": (True, False, EXIT_ERROR),
-    "UIA_ERROR": (True, False, EXIT_ERROR),
-    "OCR_UNAVAILABLE": (False, False, EXIT_ERROR),
-    "OCR_WORKER_CRASH": (True, False, EXIT_ERROR),
-    "CLIPBOARD_LOCKED": (True, False, EXIT_ERROR),
-    "UNKNOWN_KEY": (False, False, EXIT_ERROR),
-    "CDP_ERROR": (True, False, EXIT_ERROR),
-    "CDP_CONNECTION_ERROR": (True, False, EXIT_ERROR),
-    "CDP_START_TIMEOUT": (True, False, EXIT_ERROR),
-    "DAEMON_START_FAILED": (True, False, EXIT_ERROR),
-    "DAEMON_UNAVAILABLE": (True, False, EXIT_ERROR),
-    "HUD_START_TIMEOUT": (True, False, EXIT_ERROR),
-    "COMMAND_FAILED": (False, False, EXIT_ERROR),
-    "COMMAND_TIMEOUT": (True, False, EXIT_ERROR),
-    "FILE_EXISTS_OVERWRITE_REQUIRED": (False, False, EXIT_ERROR),
-    "PATH_TRAVERSAL_BLOCKED": (False, False, EXIT_ERROR),
-    "SYMLINK_BLOCKED": (False, False, EXIT_ERROR),
-    "OPERATION_NOT_FOUND": (False, False, EXIT_ERROR),
-    "IDEMPOTENCY_CONFLICT": (False, False, EXIT_ERROR),
-    "WAIT_TIMEOUT": (True, False, EXIT_ERROR),
-    "WAIT_TEXT_TIMEOUT": (True, False, EXIT_ERROR),
-    "WAIT_WINDOW_TIMEOUT": (True, False, EXIT_ERROR),
-    # Exit 2: human handoff / UAC elevation / policy denial / user interrupt
+    **{c: (False, False, EXIT_ERROR) for c in _ERR_STATIC},
+    **{c: (True, False, EXIT_ERROR) for c in _ERR_RETRYABLE},
+    # Exit 2: human handoff / elevation / policy denial / user interrupt
     "HUMAN_HANDOFF_REQUIRED": (False, False, EXIT_HUMAN_OR_POLICY),
     "ELEVATION_REQUIRED": (False, False, EXIT_HUMAN_OR_POLICY),
     "POLICY_DENIED": (False, False, EXIT_HUMAN_OR_POLICY),
@@ -118,64 +74,41 @@ ERROR_META: dict[str, tuple[bool, bool, int]] = {
     "IDEMPOTENCY_IN_PROGRESS": (True, True, EXIT_STALE_OR_UNCERTAIN),
 }
 
-_ALWAYS_READ_ONLY_CMDS = frozenset(
-    {
-        "doctor",
-        "ping",
-        "windows",
-        "snapshot",
-        "extract",
-        "wait",
-        "browser_screenshot",
-        "events",
-        "trace",
-        "stats",
-        "list_archives",
-        "op_status",
-        "operation_status",
-        "op_list",
-        "operation_list",
-        "file_read",
-        "file_list",
-    }
-)
-
-_UNCERTAIN_CMDS = frozenset(
-    {
-        "eval",
-        "batch",
-        "run_command",
-        "terminal",
-        "shell",
-        "exec",
-    }
-)
-
+_ALWAYS_READ_ONLY_CMDS = frozenset({
+    "doctor", "ping", "windows", "snapshot", "extract", "wait", "browser_screenshot",
+    "events", "trace", "stats", "list_archives", "op_status", "operation_status",
+    "op_list", "operation_list", "file_read", "file_list",
+})
+_UNCERTAIN_CMDS = frozenset({"eval", "batch", "run_command", "terminal", "shell", "exec"})
 _OVERWRITE_CMDS = frozenset({"file_write", "file_copy", "file_move"})
+_ACTION_READ_ONLY: dict[str, tuple[str, frozenset[str]]] = {
+    "clipboard": ("", frozenset({"get"})),
+    "cdp_clipboard": ("", frozenset({"get"})),
+    "terminal_run": ("run", frozenset({"status", "list"})),
+    "recall_context": ("recall", frozenset({"recall", "list", "status"})),
+    "daemon": ("", frozenset({"status"})),
+    "tray": ("", frozenset({"status"})),
+    "hud": ("", frozenset({"status"})),
+    "downloads": ("list", frozenset({"list", "status", "progress"})),
+    "context": ("list", frozenset({"list"})),
+}
 
 _OK_ENVELOPE_KEYS = frozenset({"ok", "request_id", "data", "warnings"})
 _ERR_ENVELOPE_KEYS = frozenset({"ok", "request_id", "error", "warnings"})
-_ERR_BODY_REQUIRED_KEYS = frozenset(
-    {"code", "message", "retryable", "uncertain", "details"}
+_ERR_BODY_REQUIRED_KEYS = frozenset({"code", "message", "retryable", "uncertain", "details"})
+_RESERVED_ERR_KEYS = frozenset(
+    {"ok", "request_id", "error", "code", "message", "retryable", "uncertain", "details"}
 )
 
 
 def new_request_id() -> str:
-    """Return a fresh unique request identifier (32-char lowercase hex UUID4)."""
+    """Return a fresh 32-char lowercase hex UUID4 request identifier."""
     return uuid.uuid4().hex
 
 
-def warning(
-    code: str,
-    message: str,
-    details: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+def warning(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
     """Construct a structured v3.0.0 warning entry."""
-    return {
-        "code": str(code),
-        "message": str(message),
-        "details": dict(details) if details else {},
-    }
+    return {"code": str(code), "message": str(message), "details": dict(details) if details else {}}
 
 
 def error_meta(code: str) -> tuple[bool, bool, int]:
@@ -190,10 +123,9 @@ def ok_envelope(
     warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a strict v3.0.0 success envelope."""
-    rid = request_id if request_id else new_request_id()
     return {
         "ok": True,
-        "request_id": rid,
+        "request_id": request_id or new_request_id(),
         "data": dict(data),
         "warnings": list(warnings) if warnings else [],
     }
@@ -210,16 +142,15 @@ def err_envelope(
     warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a strict v3.0.0 error envelope."""
-    default_retryable, default_uncertain, _ = error_meta(code)
-    rid = request_id if request_id else new_request_id()
+    def_retry, def_unc, _ = error_meta(code)
     env: dict[str, Any] = {
         "ok": False,
-        "request_id": rid,
+        "request_id": request_id or new_request_id(),
         "error": {
             "code": str(code),
             "message": str(message),
-            "retryable": default_retryable if retryable is None else bool(retryable),
-            "uncertain": default_uncertain if uncertain is None else bool(uncertain),
+            "retryable": def_retry if retryable is None else bool(retryable),
+            "uncertain": def_unc if uncertain is None else bool(uncertain),
             "details": dict(details) if details else {},
         },
     }
@@ -232,48 +163,37 @@ def _is_warning_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
-def _merge_warnings(
-    existing: list[dict[str, Any]],
-    extra: list[dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
+def _merge_warnings(existing: list[dict[str, Any]], extra: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     merged = list(existing)
-    if extra:
-        for item in extra:
-            if item not in merged:
-                merged.append(item)
+    for item in extra or ():
+        if item not in merged:
+            merged.append(item)
     return merged
 
 
 def is_v3_envelope(obj: Any) -> bool:
     """Return True if obj already conforms strictly to the v3.0.0 envelope schema."""
-    if not isinstance(obj, dict):
+    if not isinstance(obj, dict) or not isinstance(obj.get("request_id"), str) or not obj["request_id"]:
         return False
-    rid = obj.get("request_id")
-    if not isinstance(rid, str) or not rid:
-        return False
-    ok_val = obj.get("ok")
-    if ok_val is True:
+    if obj.get("ok") is True:
         return (
-            set(obj.keys()) <= _OK_ENVELOPE_KEYS
+            set(obj) <= _OK_ENVELOPE_KEYS
             and isinstance(obj.get("data"), dict)
             and _is_warning_list(obj.get("warnings"))
         )
-    if ok_val is False:
+    if obj.get("ok") is False:
         err = obj.get("error")
-        if not (
-            set(obj.keys()) <= _ERR_ENVELOPE_KEYS
+        return (
+            set(obj) <= _ERR_ENVELOPE_KEYS
             and isinstance(err, dict)
-            and _ERR_BODY_REQUIRED_KEYS.issubset(err.keys())
+            and _ERR_BODY_REQUIRED_KEYS.issubset(err)
             and isinstance(err.get("code"), str)
             and isinstance(err.get("message"), str)
             and isinstance(err.get("retryable"), bool)
             and isinstance(err.get("uncertain"), bool)
             and isinstance(err.get("details"), dict)
-        ):
-            return False
-        if "warnings" in obj and not _is_warning_list(obj["warnings"]):
-            return False
-        return True
+            and ("warnings" not in obj or _is_warning_list(obj["warnings"]))
+        )
     return False
 
 
@@ -283,10 +203,7 @@ def normalize_to_v3(
     request_id: str | None = None,
     warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Convert a legacy internal engine dict into a strict v3.0.0 envelope.
-
-    Idempotent when passed a payload that already satisfies the v3.0.0 schema.
-    """
+    """Convert a legacy internal dict into a strict v3.0.0 envelope (idempotent on v3 inputs)."""
     if not isinstance(legacy, dict):
         return err_envelope(
             "INTERNAL_ERROR",
@@ -296,94 +213,46 @@ def normalize_to_v3(
         )
 
     if is_v3_envelope(legacy):
-        if legacy["ok"] is True:
-            existing_w = legacy["warnings"]
-            merged_w = _merge_warnings(existing_w, warnings)
-            if merged_w == existing_w:
-                return legacy
-            return {
-                "ok": True,
-                "request_id": legacy["request_id"],
-                "data": dict(legacy["data"]),
-                "warnings": merged_w,
-            }
-        existing_w = legacy.get("warnings", [])
+        existing_w = legacy["warnings"] if legacy["ok"] is True else legacy.get("warnings", [])
         merged_w = _merge_warnings(existing_w, warnings)
         if merged_w == existing_w:
             return legacy
-        out = {
-            "ok": False,
-            "request_id": legacy["request_id"],
-            "error": dict(legacy["error"]),
-        }
+        if legacy["ok"] is True:
+            return {"ok": True, "request_id": legacy["request_id"], "data": dict(legacy["data"]), "warnings": merged_w}
+        out: dict[str, Any] = {"ok": False, "request_id": legacy["request_id"], "error": dict(legacy["error"])}
         if merged_w:
             out["warnings"] = merged_w
         return out
 
     raw_rid = legacy.get("request_id")
     rid = raw_rid if isinstance(raw_rid, str) and raw_rid else (request_id or new_request_id())
-    existing_w = legacy["warnings"] if _is_warning_list(legacy.get("warnings")) else []
-    merged_w = _merge_warnings(existing_w, warnings)
+    has_valid_w = _is_warning_list(legacy.get("warnings"))
+    merged_w = _merge_warnings(legacy["warnings"] if has_valid_w else [], warnings)
 
     ok_val = legacy.get("ok")
     if ok_val is True:
-        skip_keys = {"ok", "request_id"}
-        if _is_warning_list(legacy.get("warnings")):
-            skip_keys.add("warnings")
-        payload_keys = {k: v for k, v in legacy.items() if k not in skip_keys}
-        if set(payload_keys.keys()) == {"data"} and isinstance(payload_keys["data"], dict):
-            data = dict(payload_keys["data"])
-        else:
-            data = payload_keys
+        skip = {"ok", "request_id", *({"warnings"} if has_valid_w else ())}
+        payload = {k: v for k, v in legacy.items() if k not in skip}
+        data = dict(payload["data"]) if set(payload) == {"data"} and isinstance(payload["data"], dict) else payload
         return ok_envelope(data, request_id=rid, warnings=merged_w)
 
     if ok_val is False or "error" in legacy or "code" in legacy:
         raw_err = legacy.get("error")
-        if isinstance(raw_err, dict):
-            code = str(raw_err.get("code") or legacy.get("code") or "INTERNAL_ERROR")
-            msg_src = raw_err.get("message")
-            if msg_src is None:
-                msg_src = legacy.get("message")
-            message = str(msg_src) if msg_src is not None else code
-            retryable = (
-                raw_err["retryable"] if isinstance(raw_err.get("retryable"), bool) else None
-            )
-            uncertain = (
-                raw_err["uncertain"] if isinstance(raw_err.get("uncertain"), bool) else None
-            )
-            details = (
-                dict(raw_err["details"])
-                if isinstance(raw_err.get("details"), dict)
-                else {}
-            )
-            reserved = {"ok", "request_id", "error", "code", "message", "retryable", "uncertain", "details"}
-            if _is_warning_list(legacy.get("warnings")):
-                reserved.add("warnings")
-            for k, v in legacy.items():
-                if k not in reserved and k not in details:
-                    details[k] = v
-        else:
-            code = str(legacy.get("code") or "INTERNAL_ERROR")
-            msg_src = raw_err if raw_err is not None else legacy.get("message")
-            message = str(msg_src) if msg_src is not None else code
-            retryable = (
-                legacy["retryable"] if isinstance(legacy.get("retryable"), bool) else None
-            )
-            uncertain = (
-                legacy["uncertain"] if isinstance(legacy.get("uncertain"), bool) else None
-            )
-            details = (
-                dict(legacy["details"])
-                if isinstance(legacy.get("details"), dict)
-                else {}
-            )
-            reserved = {"ok", "request_id", "error", "code", "message", "retryable", "uncertain", "details"}
-            if _is_warning_list(legacy.get("warnings")):
-                reserved.add("warnings")
-            for k, v in legacy.items():
-                if k not in reserved and k not in details:
-                    details[k] = v
-
+        is_err_dict = isinstance(raw_err, dict)
+        src = raw_err if is_err_dict else legacy
+        code = str(src.get("code") or legacy.get("code") or "INTERNAL_ERROR")
+        msg_src = (
+            raw_err.get("message") if is_err_dict and raw_err.get("message") is not None
+            else (raw_err if not is_err_dict and raw_err is not None else legacy.get("message"))
+        )
+        message = str(msg_src) if msg_src is not None else code
+        retryable = src["retryable"] if isinstance(src.get("retryable"), bool) else None
+        uncertain = src["uncertain"] if isinstance(src.get("uncertain"), bool) else None
+        details = dict(src["details"]) if isinstance(src.get("details"), dict) else {}
+        reserved = _RESERVED_ERR_KEYS | ({"warnings"} if has_valid_w else set())
+        for k, v in legacy.items():
+            if k not in reserved and k not in details:
+                details[k] = v
         return err_envelope(
             code,
             message,
@@ -409,79 +278,38 @@ def exit_code_for(envelope: dict[str, Any]) -> int:
         return EXIT_ERROR
     if envelope.get("ok") is True:
         return EXIT_OK
-
     err = envelope.get("error")
-    if isinstance(err, dict):
-        code = str(err.get("code") or "INTERNAL_ERROR")
-        explicit_uncertain = err.get("uncertain") is True
-    else:
-        code = str(envelope.get("code") or "INTERNAL_ERROR")
-        explicit_uncertain = envelope.get("uncertain") is True
-
-    _, _, mapped_exit = error_meta(code)
-    if mapped_exit == EXIT_HUMAN_OR_POLICY:
-        return EXIT_HUMAN_OR_POLICY
-    if mapped_exit == EXIT_STALE_OR_UNCERTAIN:
-        return EXIT_STALE_OR_UNCERTAIN
-    if explicit_uncertain:
-        return EXIT_STALE_OR_UNCERTAIN
-    return mapped_exit
+    src = err if isinstance(err, dict) else envelope
+    code = str(src.get("code") or "INTERNAL_ERROR")
+    _, _, mapped = error_meta(code)
+    if mapped in (EXIT_HUMAN_OR_POLICY, EXIT_STALE_OR_UNCERTAIN):
+        return mapped
+    return EXIT_STALE_OR_UNCERTAIN if src.get("uncertain") is True else mapped
 
 
 def is_overwrite_action(cmd: str, args: dict[str, Any] | None = None) -> bool:
     """Return True if command is a file write/copy/move requesting overwrite=True."""
-    c = (cmd or "").strip().lower()
-    a = args or {}
-    return c in _OVERWRITE_CMDS and bool(a.get("overwrite"))
+    return (cmd or "").strip().lower() in _OVERWRITE_CMDS and bool((args or {}).get("overwrite"))
 
 
 def classify_action(cmd: str, args: dict[str, Any] | None = None) -> str:
-    """Classify a command as 'read-only', 'mutating', or 'uncertain'.
-
-    Unknown commands and actions default to 'mutating' (fail-closed NOCA rule).
-    """
+    """Classify a command as 'read-only', 'mutating', or 'uncertain' (unknown defaults to mutating)."""
     c = (cmd or "").strip().lower()
     a = args or {}
-
     if c in _ALWAYS_READ_ONLY_CMDS:
         return RISK_READ_ONLY
-
     if c in _UNCERTAIN_CMDS:
         return RISK_UNCERTAIN
-
     if c == "tabs":
-        if a.get("new") is not None or a.get("switch") is not None or a.get("close") is not None:
+        if any(a.get(k) is not None for k in ("new", "switch", "close")):
             return RISK_MUTATING
-        action = str(a.get("action") or "list").strip().lower()
-        return RISK_READ_ONLY if action == "list" else RISK_MUTATING
-
-    if c in {"clipboard", "cdp_clipboard"}:
-        action = str(a.get("action") or "").strip().lower()
-        return RISK_READ_ONLY if action == "get" else RISK_MUTATING
-
-    if c == "terminal_run":
-        action = str(a.get("action") or "run").strip().lower()
-        return RISK_READ_ONLY if action in {"status", "list"} else RISK_MUTATING
-
-    if c == "recall_context":
-        action = str(a.get("action") or "recall").strip().lower()
-        return RISK_READ_ONLY if action in {"recall", "list", "status"} else RISK_MUTATING
-
-    if c in {"daemon", "tray", "hud"}:
-        action = str(a.get("action") or "").strip().lower()
-        return RISK_READ_ONLY if action == "status" else RISK_MUTATING
-
-    if c == "downloads":
-        action = str(a.get("action") or "list").strip().lower()
-        return RISK_READ_ONLY if action in {"list", "status", "progress"} else RISK_MUTATING
-
-    if c == "context":
-        action = str(a.get("action") or "list").strip().lower()
-        return RISK_READ_ONLY if action == "list" else RISK_MUTATING
-
+        return RISK_READ_ONLY if str(a.get("action") or "list").strip().lower() == "list" else RISK_MUTATING
     if c == "compact":
         return RISK_READ_ONLY if bool(a.get("dry_run")) else RISK_MUTATING
-
+    rule = _ACTION_READ_ONLY.get(c)
+    if rule is not None:
+        default_action, ro_actions = rule
+        return RISK_READ_ONLY if str(a.get("action") or default_action).strip().lower() in ro_actions else RISK_MUTATING
     return RISK_MUTATING
 
 
@@ -493,15 +321,10 @@ def check_policy(
     approve_tools: bool = False,
     request_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Evaluate execution policy; return None when allowed or a POLICY_DENIED envelope.
-
-    Under 'strict' policy, mutating/uncertain commands (including file overwrites)
-    require approve_tools=True. No pending approval queue is used.
-    """
+    """Evaluate execution policy; return None when allowed or a POLICY_DENIED envelope."""
     p = (policy or "auto").strip().lower()
     risk = classify_action(cmd, args)
     overwrite = is_overwrite_action(cmd, args)
-
     if p not in {"auto", "strict"}:
         return err_envelope(
             "POLICY_DENIED",
@@ -509,7 +332,6 @@ def check_policy(
             request_id=request_id,
             details={"cmd": cmd, "risk": risk, "policy": policy, "overwrite": overwrite},
         )
-
     if p == "strict" and (risk in {RISK_MUTATING, RISK_UNCERTAIN} or overwrite) and not approve_tools:
         detail = (
             "Overwrite operations require explicit --overwrite and --approve-tools under strict policy."
@@ -520,70 +342,42 @@ def check_policy(
             "POLICY_DENIED",
             detail,
             request_id=request_id,
-            details={
-                "cmd": cmd,
-                "risk": risk,
-                "policy": p,
-                "overwrite": overwrite,
-                "approve_tools_required": True,
-            },
+            details={"cmd": cmd, "risk": risk, "policy": p, "overwrite": overwrite, "approve_tools_required": True},
         )
-
     return None
 
 
 def fingerprint_request(cmd: str, args: dict[str, Any] | None = None) -> str:
     """Compute canonical JSON SHA-256 fingerprint, ignoring transient transport keys."""
-    cleaned_args = {
-        k: v for k, v in (args or {}).items() if k not in TRANSIENT_FINGERPRINT_KEYS
-    }
+    cleaned = {k: v for k, v in (args or {}).items() if k not in TRANSIENT_FINGERPRINT_KEYS}
     canonical = json.dumps(
-        {"cmd": str(cmd), "args": cleaned_args},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
+        {"cmd": str(cmd), "args": cleaned}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class IdempotencyStore:
-    """Thread-safe SQLite-backed idempotency ledger with integrity verification.
+    """Thread-safe SQLite-backed idempotency ledger with integrity verification."""
 
-    Pass db_path=None or ':memory:' for an in-memory store suitable for tests.
-    """
-
-    def __init__(
-        self,
-        db_path: str | Path | None = None,
-        *,
-        ttl_s: float = 86_400.0,
-    ) -> None:
+    def __init__(self, db_path: str | Path | None = None, *, ttl_s: float = 86_400.0) -> None:
         self._lock = threading.RLock()
         self._ttl_s = float(ttl_s)
-        if db_path is None or str(db_path) == ":memory:":
+        self._is_memory = db_path is None or str(db_path) == ":memory:"
+        if self._is_memory:
             target = ":memory:"
-            self._is_memory = True
         else:
-            p = Path(db_path)
+            p = Path(db_path)  # type: ignore[arg-type]
             p.parent.mkdir(parents=True, exist_ok=True)
             target = str(p)
-            self._is_memory = False
 
         # isolation_level=None lets us manage BEGIN IMMEDIATE / COMMIT explicitly.
-        self._conn = sqlite3.connect(
-            target,
-            timeout=30.0,
-            isolation_level=None,
-            check_same_thread=False,
-        )
+        self._conn = sqlite3.connect(target, timeout=30.0, isolation_level=None, check_same_thread=False)
         with self._lock:
             if not self._is_memory:
                 self._conn.execute("PRAGMA journal_mode=WAL")
                 self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS idempotency (
+                """CREATE TABLE IF NOT EXISTS idempotency (
                     key TEXT PRIMARY KEY,
                     fingerprint TEXT NOT NULL,
                     status TEXT NOT NULL,
@@ -592,8 +386,7 @@ class IdempotencyStore:
                     response_sha256 TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
-                )
-                """
+                )"""
             )
 
     @staticmethod
@@ -601,82 +394,58 @@ class IdempotencyStore:
         """Compute canonical request SHA-256 fingerprint."""
         return fingerprint_request(cmd, args)
 
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
     def _prune_locked(self, now: float) -> None:
         if self._ttl_s > 0:
-            cutoff = now - self._ttl_s
             self._conn.execute(
                 "DELETE FROM idempotency WHERE status = 'completed' AND updated_at < ?",
-                (cutoff,),
+                (now - self._ttl_s,),
             )
 
     def reserve(self, key: str, fingerprint: str) -> tuple[str, dict[str, Any] | None]:
-        """Reserve an idempotency key for execution.
-
-        Returns one of:
-        - ("new", None): key reserved; caller should execute and call complete() or fail_release().
-        - ("replay", stored_envelope): previously completed with matching fingerprint and verified hash.
-        - ("in_progress", None): another request with the same key and fingerprint is running.
-        - ("conflict", err_envelope): fingerprint mismatch or stored response integrity failure.
-        """
+        """Reserve an idempotency key: returns ('new'|'replay'|'in_progress'|'conflict', payload)."""
         if not isinstance(key, str) or not key.strip():
             raise ValueError("idempotency key must be a non-empty string")
         if not isinstance(fingerprint, str) or not fingerprint.strip():
             raise ValueError("fingerprint must be a non-empty string")
 
         now = time.time()
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._prune_locked(now)
-                row = self._conn.execute(
-                    """
-                    SELECT fingerprint, status, response_json, byte_length, response_sha256
-                    FROM idempotency
-                    WHERE key = ?
-                    """,
-                    (key,),
-                ).fetchone()
+        with self._tx():
+            self._prune_locked(now)
+            row = self._conn.execute(
+                "SELECT fingerprint, status, response_json, byte_length, response_sha256 FROM idempotency WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO idempotency VALUES (?, ?, 'in_progress', NULL, NULL, NULL, ?, ?)",
+                    (key, fingerprint, now, now),
+                )
+                return ("new", None)
 
-                if row is None:
-                    self._conn.execute(
-                        """
-                        INSERT INTO idempotency (
-                            key, fingerprint, status, response_json,
-                            byte_length, response_sha256, created_at, updated_at
-                        ) VALUES (?, ?, 'in_progress', NULL, NULL, NULL, ?, ?)
-                        """,
-                        (key, fingerprint, now, now),
-                    )
-                    self._conn.execute("COMMIT")
-                    return ("new", None)
-
-                stored_fp, status, response_json, byte_length, response_sha256 = row
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
-
+        stored_fp, status, response_json, byte_length, response_sha256 = row
         if stored_fp != fingerprint:
             return (
                 "conflict",
                 err_envelope(
                     "IDEMPOTENCY_CONFLICT",
                     f"Idempotency key '{key}' was already used with a different request payload.",
-                    details={
-                        "idempotency_key": key,
-                        "expected_fingerprint": stored_fp,
-                        "actual_fingerprint": fingerprint,
-                    },
+                    details={"idempotency_key": key, "expected_fingerprint": stored_fp, "actual_fingerprint": fingerprint},
                 ),
             )
-
-        if status == "in_progress":
-            return ("in_progress", None)
-
         if status == "completed" and response_json is not None:
             raw_bytes = response_json.encode("utf-8")
-            actual_bytes = len(raw_bytes)
-            actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+            actual_bytes, actual_sha = len(raw_bytes), hashlib.sha256(raw_bytes).hexdigest()
             if actual_bytes != byte_length or actual_sha != response_sha256:
                 return (
                     "conflict",
@@ -693,76 +462,34 @@ class IdempotencyStore:
                     ),
                 )
             return ("replay", json.loads(response_json))
-
         return ("in_progress", None)
 
     def complete(self, key: str, envelope: dict[str, Any]) -> None:
         """Persist canonical JSON response envelope with UTF-8 byte length and SHA-256."""
-        canonical = json.dumps(
-            envelope,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
+        canonical = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         raw_bytes = canonical.encode("utf-8")
-        byte_length = len(raw_bytes)
-        digest = hashlib.sha256(raw_bytes).hexdigest()
-        now = time.time()
-
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                cur = self._conn.execute(
-                    """
-                    UPDATE idempotency
-                    SET status = 'completed',
-                        response_json = ?,
-                        byte_length = ?,
-                        response_sha256 = ?,
-                        updated_at = ?
-                    WHERE key = ?
-                    """,
-                    (canonical, byte_length, digest, now, key),
-                )
-                if cur.rowcount == 0:
-                    raise KeyError(f"Idempotency key not reserved: {key}")
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+        with self._tx():
+            cur = self._conn.execute(
+                """UPDATE idempotency SET status='completed', response_json=?, byte_length=?,
+                   response_sha256=?, updated_at=? WHERE key=?""",
+                (canonical, len(raw_bytes), hashlib.sha256(raw_bytes).hexdigest(), time.time(), key),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Idempotency key not reserved: {key}")
 
     def fail_release(self, key: str) -> None:
-        """Release an in-progress reservation rejected prior to any side effect.
-
-        Completed entries are never removed by this method.
-        """
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._conn.execute(
-                    "DELETE FROM idempotency WHERE key = ? AND status = 'in_progress'",
-                    (key,),
-                )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+        """Release an in-progress reservation; completed entries are never removed."""
+        with self._tx():
+            self._conn.execute("DELETE FROM idempotency WHERE key = ? AND status = 'in_progress'", (key,))
 
     def stats(self) -> dict[str, Any]:
         """Return lightweight counts for diagnostics."""
         with self._lock:
             self._prune_locked(time.time())
-            rows = self._conn.execute(
-                "SELECT status, COUNT(*) FROM idempotency GROUP BY status"
-            ).fetchall()
-        counts = {str(status): int(cnt) for status, cnt in rows}
-        completed = counts.get("completed", 0)
-        in_progress = counts.get("in_progress", 0)
-        return {
-            "total": completed + in_progress,
-            "completed": completed,
-            "in_progress": in_progress,
-        }
+            rows = self._conn.execute("SELECT status, COUNT(*) FROM idempotency GROUP BY status").fetchall()
+        counts = {str(s): int(c) for s, c in rows}
+        completed, in_progress = counts.get("completed", 0), counts.get("in_progress", 0)
+        return {"total": completed + in_progress, "completed": completed, "in_progress": in_progress}
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""

@@ -71,4 +71,12 @@ Repository = "https://github.com/Daosi-dev/agent-eye"
 Issues = "https://github.com/Daosi-dev/agent-eye/issues"
 
 [tool.setuptools]
-packages = ["scripts", "scripts.engines"]
+packages = [
+    "scripts",
+    "scripts.router",
+    "scripts.mcp",
+    "scripts.engines",
+    "scripts.engines.browser",
+    "scripts.engines.uia",
+    "scripts.engines.terminal",
+]

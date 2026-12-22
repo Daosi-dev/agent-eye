@@ -1,0 +1,58 @@
+"""Pure-stdlib JSON-RPC 2.0 MCP server package for Agent-Eye v3.0.0."""
+
+from .bm25 import _GLOBAL_BM25, _BM25Index
+from .server import (
+    DEFAULT_PROTOCOL_VERSION,
+    JSONRPC_INTERNAL_ERROR,
+    JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND,
+    JSONRPC_PARSE_ERROR,
+    SERVER_NAME,
+    SERVER_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS,
+    VALID_POLICIES,
+    DispatchFn,
+    MCPServer,
+    build_parser,
+    main,
+    run_mcp_server,
+)
+from .tools import (
+    CORE_TOOL_SPECS,
+    LAZY_CORE_TOOLS,
+    SEARCH_TOOLS_SPEC,
+    VALID_MODES,
+    MapperFn,
+    ToolSpec,
+    get_tool_definitions,
+    map_tool_to_daemon,
+)
+
+__all__ = [
+    "SERVER_NAME",
+    "SERVER_VERSION",
+    "DEFAULT_PROTOCOL_VERSION",
+    "SUPPORTED_PROTOCOL_VERSIONS",
+    "JSONRPC_PARSE_ERROR",
+    "JSONRPC_INVALID_REQUEST",
+    "JSONRPC_METHOD_NOT_FOUND",
+    "JSONRPC_INVALID_PARAMS",
+    "JSONRPC_INTERNAL_ERROR",
+    "VALID_MODES",
+    "VALID_POLICIES",
+    "LAZY_CORE_TOOLS",
+    "DispatchFn",
+    "MapperFn",
+    "ToolSpec",
+    "CORE_TOOL_SPECS",
+    "SEARCH_TOOLS_SPEC",
+    "get_tool_definitions",
+    "map_tool_to_daemon",
+    "MCPServer",
+    "run_mcp_server",
+    "build_parser",
+    "main",
+    "_BM25Index",
+    "_GLOBAL_BM25",
+]
