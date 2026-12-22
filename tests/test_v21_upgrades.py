@@ -1,7 +1,10 @@
 """Tests for v2.1 upgrades: integrity isolation, safe window close, lifecycle, hybrid snapshot, and auto-snapshot on miss."""
 
 from pathlib import Path
+import sys
 from unittest.mock import patch
+
+import pytest
 
 from scripts import bridge_daemon, cli
 from scripts.engines import tier4_lowlevel
@@ -32,7 +35,7 @@ def test_close_window_safe_refuses_protected_process() -> None:
         assert res["code"] == "PROTECTED_PROCESS"
 
 
-def test_windows_clipboard_and_wait_timeout() -> None:
+def test_windows_list_and_wait_timeout() -> None:
     router = FallbackRouter()
     fake_win = {
         "hwnd": 111,
@@ -52,6 +55,29 @@ def test_windows_clipboard_and_wait_timeout() -> None:
         assert w_res["count"] == 1
         assert w_res["windows"][0]["category"] == "DESKTOP_APP"
 
+        w_env = router.execute("windows", {})
+        assert w_env["ok"] is True
+        assert isinstance(w_env.get("request_id"), str) and w_env["request_id"]
+        assert isinstance(w_env.get("warnings"), list)
+        assert w_env["data"]["count"] == 1
+        assert w_env["data"]["windows"][0]["category"] == "DESKTOP_APP"
+
+    with patch("scripts.fallback_router.find_windows", return_value=[]):
+        wait_res = router.wait_cmd({"window": "NeverExistsXYZ", "timeout_ms": 120})
+        assert wait_res["ok"] is False
+        assert wait_res["code"] == "WAIT_TIMEOUT"
+
+        wait_env = router.execute("wait", {"window": "NeverExistsXYZ", "timeout_ms": 120})
+        assert wait_env["ok"] is False
+        assert isinstance(wait_env.get("request_id"), str) and wait_env["request_id"]
+        assert wait_env["error"]["code"] == "WAIT_TIMEOUT"
+        assert wait_env["error"]["retryable"] is True
+        assert wait_env["error"]["uncertain"] is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Live Win32 clipboard requires Windows")
+def test_windows_clipboard_roundtrip() -> None:
+    router = FallbackRouter()
     had_orig, orig_val = tier4_lowlevel.get_clipboard_text()
     try:
         assert router.clipboard_cmd({"action": "set", "text": "Kiểm thử v2.1"})["ok"] is True
@@ -60,11 +86,6 @@ def test_windows_clipboard_and_wait_timeout() -> None:
         assert router.clipboard_cmd({"action": "clear"})["ok"] is True
     finally:
         tier4_lowlevel.set_clipboard_text(orig_val if had_orig else None)
-
-    with patch("scripts.fallback_router.find_windows", return_value=[]):
-        wait_res = router.wait_cmd({"window": "NeverExistsXYZ", "timeout_ms": 120})
-        assert wait_res["ok"] is False
-        assert wait_res["code"] == "WAIT_TIMEOUT"
 
 
 def test_snapshot_auto_falls_back_from_empty_tree_to_vision() -> None:

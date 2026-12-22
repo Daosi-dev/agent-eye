@@ -1,8 +1,7 @@
 """Tests for Single-Stroke Bezier/Fitts Drag & NCC Micro-Correction math."""
 
-import numpy as np
+import pytest
 
-from scripts.engines.tier3_vision import compute_micro_drag_compensation, find_template_ncc
 from scripts.human_kinematics import generate_drag_path, generate_move_path
 
 
@@ -21,6 +20,9 @@ def test_bezier_fitts_drag_profile() -> None:
 
 
 def test_ncc_detects_drag_error_and_computes_micro_correct() -> None:
+    np = pytest.importorskip("numpy")
+    from scripts.engines.tier3_vision import compute_micro_drag_compensation, find_template_ncc
+
     rng = np.random.default_rng(42)
     search = rng.integers(10, 40, size=(180, 180), dtype=np.uint8).astype(np.float32)
 

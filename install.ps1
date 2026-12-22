@@ -596,7 +596,7 @@ function Invoke-InstallerMain {
     $isInteractiveIex = [string]::IsNullOrWhiteSpace($InvocationScriptPath)
 
     Write-Host ""
-    Write-Host "=== Agent-Eye (antigravity-human-control) Zero-Friction Installer ===" -ForegroundColor Cyan
+    Write-Host "=== Agent-Eye (antigravity-human-control) v3.0.0 Zero-Friction Installer ===" -ForegroundColor Cyan
     if ($DryRun) {
         Write-Host "[DryRun Mode] No files, environments, junctions, or system state will be modified." -ForegroundColor Yellow
     }
@@ -834,9 +834,25 @@ function Invoke-InstallerMain {
     }
     Write-Host "  Install Dir  : $repoRoot" -ForegroundColor Gray
     Write-Host "  Toolchain    : $toolchainSummary" -ForegroundColor Gray
+    $mcpExe = Join-Path $repoRoot ".venv\Scripts\agent-eye.exe"
+    $mcpExeJson = $mcpExe.Replace("\", "\\")
     Write-Host "  CLI Shim     : .\.venv\Scripts\antigravity-control.exe --help" -ForegroundColor Cyan
     Write-Host "  Tray Icon    : .\.venv\Scripts\pythonw.exe -m scripts.tray_icon" -ForegroundColor Cyan
     Write-Host "  Quick Check  : .\.venv\Scripts\antigravity-control.exe doctor" -ForegroundColor Cyan
+    Write-Host "  MCP Server   : .\.venv\Scripts\agent-eye.exe mcp --mode full  (or --mode lazy)" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  MCP Config Snippet (Claude / Antigravity / Codex / Gemini):" -ForegroundColor Cyan
+    Write-Host '    {' -ForegroundColor Gray
+    Write-Host '      "mcpServers": {' -ForegroundColor Gray
+    Write-Host '        "agent-eye": {' -ForegroundColor Gray
+    Write-Host ('          "command": "' + $mcpExeJson + '",') -ForegroundColor Gray
+    Write-Host '          "args": ["mcp", "--mode", "full"]' -ForegroundColor Gray
+    Write-Host '        }' -ForegroundColor Gray
+    Write-Host '      }' -ForegroundColor Gray
+    Write-Host '    }' -ForegroundColor Gray
+    Write-Host '  MCP Lazy Mode: replace "full" with "lazy" for deferred BM25 discovery (search_tools).' -ForegroundColor Gray
+    Write-Host '  Policy Note  : --policy strict denies mutating/uncertain ops unless --approve-tools is passed.' -ForegroundColor Gray
+    Write-Host '  Exit Codes   : 0=ok, 1=error, 2=human/UAC/policy, 3=stale/uncertain (v3.0.0).' -ForegroundColor Gray
     Write-Host ""
 }
 

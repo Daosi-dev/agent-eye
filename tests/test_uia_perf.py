@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -10,6 +11,9 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
+import pytest
+
+pytest.importorskip("numpy")
 
 from scripts import display_mapper, win32_core
 from scripts.engines import tier2_uia, tier25_ocr, tier3_vision
@@ -162,6 +166,7 @@ _FAKE_MOD = SimpleNamespace(
 # 1. CUIAutomation8 Setup, Timeouts, Fallback & Warmup
 # ---------------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Win32 ole32/COM")
 def test_uia_client_prefers_cuiautomation8_and_sets_timeouts(monkeypatch) -> None:
     created: list[tuple[str, Any]] = []
 
@@ -189,6 +194,7 @@ def test_uia_client_prefers_cuiautomation8_and_sets_timeouts(monkeypatch) -> Non
         assert mock_uia2.ConnectionTimeout == 500
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Win32 ole32/COM")
 def test_uia_client_falls_back_to_legacy_cuiautomation_when_v8_unavailable(monkeypatch) -> None:
     calls: list[str] = []
     legacy_obj = object()
@@ -210,6 +216,7 @@ def test_uia_client_falls_back_to_legacy_cuiautomation_when_v8_unavailable(monke
         assert calls == [tier2_uia.CLSID_CUIAutomation8, tier2_uia.CLSID_CUIAutomation]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows UIA COM")
 def test_warm_uia_client_returns_bool() -> None:
     assert tier2_uia.warm_uia_client(timeout_ms=5000) is True
 
@@ -344,6 +351,7 @@ def test_uia_find_by_text_uses_ignore_case_and_cached_fallback() -> None:
     assert any(flags & tier2_uia.PROPERTY_CONDITION_FLAGS_IGNORE_CASE for _, _, flags in fake_uia.ex_calls)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Win32 user32 ctypes")
 def test_file_dialog_fastpath_prefers_comboboxex32_chain() -> None:
     sent_messages: list[tuple[int, int]] = []
     posted_messages: list[tuple[int, int]] = []
@@ -557,6 +565,7 @@ def test_tier3_vision_snapshot_save_raw_flag_and_auto_prune(tmp_path: Path, monk
 # 6. win32_core Import-Time Prototypes, Cached Integrity & Filtered find_windows
 # ---------------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Win32 user32 ctypes")
 def test_win32_core_import_time_ctypes_and_cached_self_integrity(monkeypatch) -> None:
     # Verify 64-bit-safe prototypes configured at module import time
     assert win32_core.user32.GetDlgItem.restype == win32_core.HWND
@@ -582,6 +591,7 @@ def test_win32_core_import_time_ctypes_and_cached_self_integrity(monkeypatch) ->
         assert mock_query.call_count == 1
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Win32 user32 ctypes")
 def test_win32_core_find_windows_filters_before_open_process() -> None:
     fake_windows = [
         (101, False, "Hidden Target", "Notepad", 1111),
@@ -886,7 +896,10 @@ def test_cli_stale_daemon_dead_pid_cleans_up_immediately_without_tcp_wait(tmp_pa
         t0 = time.perf_counter()
         st = cli._handle_daemon_cmd("status")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert st == {"ok": True, "running": False}
+        assert st["ok"] is True
+        assert isinstance(st.get("request_id"), str) and st["request_id"]
+        assert st["data"] == {"running": False}
+        assert st["warnings"] == []
         assert elapsed_ms < 100.0
         mock_alive.assert_called_once_with(999999)
         assert not daemon_file.exists()

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-human-control"
-version = "2.2.0"
-description = "High-speed hybrid 5-tier Windows desktop & browser automation skill for AI agents (Antigravity, Claude Code, Codex CLI, Gemini CLI) — Warm Daemon (<7ms IPC), pooled Raw CDP, fast CUIAutomation8 UIA, WinRT OCR, Outer-Ruler 1000x1000 Vision, and native System Tray."
+version = "3.0.0"
+description = "High-speed hybrid 5-tier Windows desktop & browser automation skill for AI agents — v3.0.0 NOCA-grade upgrades: strict v3 envelopes, state_id/process_generation guards, held-input ledger, full UIA patterns, CDP downloads/contexts, managed terminal/file ops, SQLite audit/archive recall, and built-in stdlib MCP server."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -21,6 +21,7 @@ keywords = [
     "computer-use",
     "ai-agent",
     "skill",
+    "mcp",
     "cdp",
     "uia",
     "ui-automation",

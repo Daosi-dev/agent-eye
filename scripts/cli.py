@@ -13,6 +13,24 @@ import sys
 import time
 from typing import Any
 
+try:
+    from scripts.contracts import (
+        err_envelope,
+        exit_code_for,
+        is_v3_envelope,
+        normalize_to_v3,
+    )
+except ImportError:
+    _repo = str(Path(__file__).resolve().parent.parent)
+    if _repo not in sys.path:
+        sys.path.insert(0, _repo)
+    from scripts.contracts import (
+        err_envelope,
+        exit_code_for,
+        is_v3_envelope,
+        normalize_to_v3,
+    )
+
 _CACHED_INTEGRITY_TAG: str | None = None
 _KERNEL32: Any | None = None
 
@@ -21,7 +39,22 @@ _STILL_ACTIVE = 259
 _RPC_CONNECT_TIMEOUT_S = 0.35
 
 _COMPACT_DROP_KEYS = frozenset({"monitors", "desktop_environment", "cdp_pool", "browsers_installed"})
-_REQUIRED_CORE_KEYS = frozenset({"ok", "tier", "elapsed_ms", "code", "error"})
+_REQUIRED_CORE_KEYS = frozenset(
+    {
+        "ok",
+        "request_id",
+        "warnings",
+        "tier",
+        "elapsed_ms",
+        "code",
+        "error",
+        "state_id",
+        "process_generation",
+        "screen_hash",
+        "operation_id",
+        "archive_id",
+    }
+)
 
 
 def _get_kernel32() -> Any:
@@ -189,6 +222,21 @@ def _send_rpc(
         return json.loads(raw.decode("utf-8"))
 
 
+def _attach_cli_ms(resp: dict[str, Any], elapsed_ms: float, *, request_id: str | None = None) -> dict[str, Any]:
+    out = normalize_to_v3(resp, request_id=request_id)
+    if out.get("ok") is True:
+        data = dict(out.get("data") or {})
+        data["cli_total_ms"] = elapsed_ms
+        out["data"] = data
+    else:
+        err = dict(out.get("error") or {})
+        details = dict(err.get("details") or {})
+        details["cli_total_ms"] = elapsed_ms
+        err["details"] = details
+        out["error"] = err
+    return out
+
+
 def _ensure_daemon_running() -> dict[str, Any] | None:
     try:
         resp = _send_rpc("ping", {}, timeout=1.0)
@@ -202,16 +250,18 @@ def _ensure_daemon_running() -> dict[str, Any] | None:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{repo}{os.pathsep}{existing_pp}" if existing_pp else repo
 
-    creation_flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(
-        [_python_for_daemon(), "-m", "scripts.bridge_daemon"],
-        cwd=repo,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=creation_flags,
-    )
+    popen_kwargs: dict[str, Any] = {
+        "cwd": repo,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+    subprocess.Popen([_python_for_daemon(), "-m", "scripts.bridge_daemon"], **popen_kwargs)
 
     deadline = time.perf_counter() + 8.0
     while time.perf_counter() < deadline:
@@ -226,60 +276,72 @@ def _ensure_daemon_running() -> dict[str, Any] | None:
 
 def _send_rpc_with_autostart(cmd: str, args: dict[str, Any], debug: bool = False, timeout: float = 30.0) -> dict[str, Any]:
     """Direct-RPC-first fast path: avoids pre-flight ping TCP handshake on every warm CLI call."""
+    req_id = args.get("request_id") if isinstance(args, dict) else None
     try:
-        return _send_rpc(cmd, args, debug=debug, timeout=timeout)
+        return normalize_to_v3(_send_rpc(cmd, args, debug=debug, timeout=timeout), request_id=req_id)
     except (ConnectionError, OSError):
         if not _ensure_daemon_running():
-            return {"ok": False, "code": "DAEMON_UNAVAILABLE", "error": "Could not start or reach bridge_daemon."}
+            return err_envelope(
+                "DAEMON_UNAVAILABLE",
+                "Could not start or reach bridge_daemon.",
+                request_id=req_id,
+            )
         try:
-            return _send_rpc(cmd, args, debug=debug, timeout=timeout)
+            return normalize_to_v3(_send_rpc(cmd, args, debug=debug, timeout=timeout), request_id=req_id)
         except Exception as exc:
-            return {"ok": False, "code": "RPC_ERROR", "error": str(exc)}
+            return err_envelope("RPC_ERROR", str(exc), request_id=req_id)
     except Exception as exc:
-        return {"ok": False, "code": "RPC_ERROR", "error": str(exc)}
+        return err_envelope("RPC_ERROR", str(exc), request_id=req_id)
 
 
-def _handle_daemon_cmd(action: str) -> dict[str, Any]:
+def _handle_daemon_cmd(action: str, *, request_id: str | None = None) -> dict[str, Any]:
     if action == "status":
         try:
             t0 = time.perf_counter()
-            resp = _send_rpc("ping", {}, timeout=1.0)
-            resp["ipc_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
-            resp["running"] = True
+            resp = normalize_to_v3(_send_rpc("ping", {}, timeout=1.0), request_id=request_id)
+            if resp.get("ok"):
+                resp["data"]["ipc_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                resp["data"]["running"] = True
             return resp
         except Exception:
-            return {"ok": True, "running": False}
+            return normalize_to_v3({"ok": True, "running": False}, request_id=request_id)
     if action == "start":
         t0 = time.perf_counter()
         resp = _ensure_daemon_running()
         if not resp:
-            return {"ok": False, "code": "DAEMON_START_FAILED", "error": "Timed out starting bridge_daemon."}
-        resp["running"] = True
-        resp["start_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
-        return resp
+            return err_envelope(
+                "DAEMON_START_FAILED",
+                "Timed out starting bridge_daemon.",
+                request_id=request_id,
+            )
+        out = normalize_to_v3(resp, request_id=request_id)
+        if out.get("ok"):
+            out["data"]["running"] = True
+            out["data"]["start_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        return out
     if action == "stop":
         try:
-            return _send_rpc("shutdown", {}, timeout=2.0)
+            return normalize_to_v3(_send_rpc("shutdown", {}, timeout=2.0), request_id=request_id)
         except Exception:
-            return {"ok": True, "message": "Daemon was not running."}
+            return normalize_to_v3({"ok": True, "message": "Daemon was not running."}, request_id=request_id)
     if action == "restart":
-        _handle_daemon_cmd("stop")
+        _handle_daemon_cmd("stop", request_id=request_id)
         time.sleep(0.1)
-        return _handle_daemon_cmd("start")
-    return {"ok": False, "code": "INVALID_ACTION", "error": f"Unknown daemon action: {action}"}
+        return _handle_daemon_cmd("start", request_id=request_id)
+    return err_envelope("INVALID_ACTION", f"Unknown daemon action: {action}", request_id=request_id)
 
 
-def _handle_tray_cmd(action: str) -> dict[str, Any]:
+def _handle_tray_cmd(action: str, *, request_id: str | None = None) -> dict[str, Any]:
     """Lazily wire `cli.py tray start|stop|status` to scripts.tray_icon."""
     from scripts.tray_icon import tray_start, tray_status, tray_stop
 
     if action == "start":
-        return tray_start()
+        return normalize_to_v3(tray_start(), request_id=request_id)
     if action == "stop":
-        return tray_stop()
+        return normalize_to_v3(tray_stop(), request_id=request_id)
     if action == "status":
-        return tray_status()
-    return {"ok": False, "code": "INVALID_ACTION", "error": f"Unknown tray action: {action}"}
+        return normalize_to_v3(tray_status(), request_id=request_id)
+    return err_envelope("INVALID_ACTION", f"Unknown tray action: {action}", request_id=request_id)
 
 
 def _load_batch_steps(steps_arg: str | None, steps_file: str | None) -> tuple[list[Any] | None, dict[str, Any] | None]:
@@ -334,14 +396,40 @@ def _load_batch_steps(steps_arg: str | None, steps_file: str | None) -> tuple[li
     return data, None
 
 
+def _parse_opt_bool(value: str) -> bool:
+    low = str(value).strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"Expected boolean ('true'/'false'), got {value!r}")
+
+
 def _format_output(out: dict[str, Any], compact: bool = False) -> str:
     payload = out
     if compact:
-        payload = {
-            k: v
-            for k, v in out.items()
-            if k in _REQUIRED_CORE_KEYS or (k not in _COMPACT_DROP_KEYS and v is not None)
-        }
+        if is_v3_envelope(out):
+            if out.get("ok") is True:
+                raw_data = out.get("data") or {}
+                compacted_data = {
+                    k: v
+                    for k, v in raw_data.items()
+                    if k in _REQUIRED_CORE_KEYS or (k not in _COMPACT_DROP_KEYS and v is not None)
+                }
+                payload = {
+                    "ok": True,
+                    "request_id": out["request_id"],
+                    "data": compacted_data,
+                    "warnings": list(out.get("warnings") or []),
+                }
+            else:
+                payload = dict(out)
+        else:
+            payload = {
+                k: v
+                for k, v in out.items()
+                if k in _REQUIRED_CORE_KEYS or (k not in _COMPACT_DROP_KEYS and v is not None)
+            }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -352,6 +440,12 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--cdp-port", type=int, default=argparse.SUPPRESS, help="Explicit browser CDP debugging port.")
     common.add_argument("--cdp-url", type=str, default=argparse.SUPPRESS, help="Explicit browser CDP HTTP or WebSocket URL.")
     common.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="Emit compact concise JSON output.")
+    common.add_argument("--policy", choices=["auto", "strict"], default=argparse.SUPPRESS, help="Execution policy gate ('auto' or 'strict').")
+    common.add_argument("--approve-tools", action="store_true", default=argparse.SUPPRESS, help="Approve mutating/uncertain tools under strict policy.")
+    common.add_argument("--idempotency-key", type=str, default=argparse.SUPPRESS, help="Caller-supplied idempotency key for safe replay.")
+    common.add_argument("--state-id", type=str, default=argparse.SUPPRESS, help="Snapshot state_id for stale-state verification.")
+    common.add_argument("--request-id", type=str, default=argparse.SUPPRESS, help="Caller-supplied request_id for tracing.")
+    common.add_argument("--include-cursor", action="store_true", default=argparse.SUPPRESS, help="Composite cursor onto vision snapshots.")
 
     parser = argparse.ArgumentParser(
         prog="antigravity-control",
@@ -361,10 +455,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cdp-port", type=int, default=None, help="Explicit browser CDP debugging port.")
     parser.add_argument("--cdp-url", type=str, default=None, help="Explicit browser CDP HTTP or WebSocket URL.")
     parser.add_argument("--compact", action="store_true", default=False, help="Emit compact concise JSON output.")
+    parser.add_argument("--policy", choices=["auto", "strict"], default="auto", help="Execution policy gate ('auto' or 'strict').")
+    parser.add_argument("--approve-tools", action="store_true", default=False, help="Approve mutating/uncertain tools under strict policy.")
+    parser.add_argument("--idempotency-key", type=str, default=None, help="Caller-supplied idempotency key for safe replay.")
+    parser.add_argument("--state-id", type=str, default=None, help="Snapshot state_id for stale-state verification.")
+    parser.add_argument("--request-id", type=str, default=None, help="Caller-supplied request_id for tracing.")
+    parser.add_argument("--include-cursor", action="store_true", default=False, help="Composite cursor onto vision snapshots.")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", parents=[common], help="Inspect DPI, monitors, browsers, OCR, UIA, and daemon latency.")
+
+    p_mcp = sub.add_parser("mcp", parents=[common], help="Run Agent-Eye pure-stdlib JSON-RPC 2.0 MCP server over stdio.")
+    p_mcp.add_argument("--mode", choices=["full", "lazy"], default="full", help="Tool disclosure mode ('full' or 'lazy').")
 
     p_daemon = sub.add_parser("daemon", parents=[common], help="Manage background Warm Daemon.")
     p_daemon.add_argument("action", choices=["start", "stop", "status", "restart"])
@@ -476,6 +579,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_extract.add_argument("--ocr", action="store_true")
     p_extract.add_argument("--image", type=str, default=None)
 
+    p_uia = sub.add_parser("uia_action", parents=[common], help="Execute a pattern-authorized Windows UIA control action.")
+    p_uia.add_argument("--ref", type=str, required=True)
+    p_uia.add_argument("--op", type=str, required=True)
+    p_uia.add_argument("--value", type=str, default=None)
+    p_uia.add_argument("--title", type=str, default=None)
+    p_uia.add_argument("--hwnd", type=int, default=None)
+
     p_browser = sub.add_parser("open_browser", parents=[common], help="Launch Chrome/Edge/Brave with persistent automation profile & CDP.")
     p_browser.add_argument("--url", type=str, default="about:blank")
     p_browser.add_argument("--browser", choices=["chrome", "edge", "brave", "auto"], default="auto")
@@ -500,12 +610,104 @@ def build_parser() -> argparse.ArgumentParser:
     p_tabs.add_argument("--switch", type=str, default=None, help="Switch active tab by target ID, 0-based index, or title/URL query.")
     p_tabs.add_argument("--close", type=str, nargs="?", const="", default=None, help="Close tab by ID/index/query (or active tab if omitted).")
 
+    p_dl = sub.add_parser("downloads", parents=[common], help="Inspect CDP downloads or configure download directory.")
+    p_dl.add_argument("action", choices=["list", "status", "progress", "set_dir"])
+    p_dl.add_argument("--guid", type=str, default=None)
+    p_dl.add_argument("--dir", type=str, default=None)
+
+    p_ctx = sub.add_parser("context", parents=[common], help="Create, list, or close isolated CDP browser contexts.")
+    p_ctx.add_argument("action", choices=["create", "list", "close"])
+    p_ctx.add_argument("--context-id", type=str, default=None)
+    p_ctx.add_argument("--proxy", type=str, default=None)
+    p_ctx.add_argument("--url", type=str, default=None)
+    p_ctx.add_argument("--dispose-on-detach", action="store_true")
+
+    p_cclip = sub.add_parser("cdp_clipboard", parents=[common], help="Read or write browser clipboard via CDP.")
+    p_cclip.add_argument("action", choices=["get", "set"])
+    p_cclip.add_argument("--text", type=str, default="")
+
     p_eval = sub.add_parser("eval", parents=[common], help="Evaluate JavaScript expression in active browser tab via CDP.")
     p_eval.add_argument("--expr", type=str, required=True)
 
     p_bshot = sub.add_parser("browser_screenshot", parents=[common], help="Capture background-safe browser PNG via CDP Page.captureScreenshot.")
     p_bshot.add_argument("--out", type=str, default=None)
     p_bshot.add_argument("--full-page", action="store_true")
+
+    p_term = sub.add_parser("terminal_run", parents=[common], help="Run managed shell/process commands or inspect/cancel operations.")
+    p_term.add_argument("--command", dest="shell_command", type=str, default=None)
+    p_term.add_argument("--cwd", type=str, default=None)
+    p_term.add_argument("--shell", action="store_true")
+    p_term.add_argument("--timeout-s", type=float, default=None)
+    p_term.add_argument("--background", action="store_true")
+    p_term.add_argument("--action", choices=["run", "status", "list", "cancel"], default="run")
+    p_term.add_argument("--operation-id", type=str, default=None)
+    p_term.add_argument("--offset", type=int, default=0)
+    p_term.add_argument("--limit", type=int, default=6000)
+
+    p_opst = sub.add_parser("op_status", parents=[common], help="Read status and paged output for a terminal operation.")
+    p_opst.add_argument("--operation-id", type=str, required=True)
+    p_opst.add_argument("--offset", type=int, default=0)
+    p_opst.add_argument("--limit", type=int, default=6000)
+
+    sub.add_parser("op_list", parents=[common], help="List active and recent terminal operations.")
+
+    p_opcx = sub.add_parser("op_cancel", parents=[common], help="Cancel a running terminal operation tree.")
+    p_opcx.add_argument("--operation-id", type=str, required=True)
+
+    p_fread = sub.add_parser("file_read", parents=[common], help="Safely read a UTF-8 file with paging and symlink protection.")
+    p_fread.add_argument("--path", type=str, required=True)
+    p_fread.add_argument("--base-dir", type=str, default=None)
+    p_fread.add_argument("--offset", type=int, default=0)
+    p_fread.add_argument("--limit", type=int, default=65536)
+
+    p_fwrite = sub.add_parser("file_write", parents=[common], help="Atomically write a file with explicit overwrite protection.")
+    p_fwrite.add_argument("--path", type=str, required=True)
+    p_fwrite.add_argument("--content", type=str, default=None)
+    p_fwrite.add_argument("--content-file", type=str, default=None)
+    p_fwrite.add_argument("--base-dir", type=str, default=None)
+    p_fwrite.add_argument("--overwrite", action="store_true")
+    p_fwrite.add_argument("--mkdirs", action="store_true")
+
+    p_fcopy = sub.add_parser("file_copy", parents=[common], help="Safely copy a file with explicit overwrite protection.")
+    p_fcopy.add_argument("--src", type=str, required=True)
+    p_fcopy.add_argument("--dst", type=str, required=True)
+    p_fcopy.add_argument("--base-dir", type=str, default=None)
+    p_fcopy.add_argument("--overwrite", action="store_true")
+
+    p_fmove = sub.add_parser("file_move", parents=[common], help="Safely move a file with explicit overwrite protection.")
+    p_fmove.add_argument("--src", type=str, required=True)
+    p_fmove.add_argument("--dst", type=str, required=True)
+    p_fmove.add_argument("--base-dir", type=str, default=None)
+    p_fmove.add_argument("--overwrite", action="store_true")
+
+    p_flist = sub.add_parser("file_list", parents=[common], help="Safely list directory entries without following symlinks.")
+    p_flist.add_argument("--path", type=str, default=".")
+    p_flist.add_argument("--base-dir", type=str, default=None)
+    p_flist.add_argument("--max-entries", type=int, default=200)
+
+    p_ev = sub.add_parser("events", parents=[common], help="Query integrity-scoped audit events.")
+    p_ev.add_argument("--after-seq", type=int, default=0)
+    p_ev.add_argument("--limit", type=int, default=100)
+    p_ev.add_argument("--cmd", type=str, default=None)
+    p_ev.add_argument("--ok", type=_parse_opt_bool, default=None)
+    p_ev.add_argument("--filter-request-id", type=str, default=None)
+
+    p_tr = sub.add_parser("trace", parents=[common], help="Trace all audit events for a specific request_id.")
+    p_tr.add_argument("--target-request-id", type=str, required=True)
+
+    sub.add_parser("stats", parents=[common], help="Return integrity-scoped audit ledger statistics.")
+
+    p_rec = sub.add_parser("recall_context", parents=[common], help="Page through an archived context handoff file.")
+    p_rec.add_argument("--archive-id", type=str, required=True)
+    p_rec.add_argument("--offset", type=int, default=0)
+    p_rec.add_argument("--limit", type=int, default=6000)
+
+    sub.add_parser("list_archives", parents=[common], help="List archived context compaction bundles.")
+
+    p_cmp = sub.add_parser("compact", parents=[common], help="Archive recent audit events and produce a 5-section handoff.")
+    p_cmp.add_argument("--objective", type=str, default="")
+    p_cmp.add_argument("--summary-file", type=str, default=None)
+    p_cmp.add_argument("--max-events", type=int, default=200)
 
     p_batch = sub.add_parser("batch", parents=[common], help="Execute a multi-step action pipeline in one call.")
     p_batch.add_argument("--steps", type=str, default=None, help="JSON array string, @path/to/steps.json, or path to .json file.")
@@ -554,24 +756,60 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     debug = bool(getattr(args, "debug", False))
     compact = bool(getattr(args, "compact", False))
+    policy = str(getattr(args, "policy", "auto") or "auto")
+    approve_tools = bool(getattr(args, "approve_tools", False))
+    idempotency_key = getattr(args, "idempotency_key", None)
+    state_id = getattr(args, "state_id", None)
+    request_id = getattr(args, "request_id", None)
+    include_cursor = bool(getattr(args, "include_cursor", False))
+
+    if args.command == "mcp":
+        from scripts.mcp_server import run_mcp_server
+
+        return int(
+            run_mcp_server(
+                mode=args.mode,
+                policy=policy,
+                approve_tools=approve_tools,
+            )
+        )
 
     if args.command == "daemon":
-        out = _handle_daemon_cmd(args.action)
-        out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+        out = _handle_daemon_cmd(args.action, request_id=request_id)
+        out = _attach_cli_ms(out, round((time.perf_counter() - t_start) * 1000.0, 2), request_id=request_id)
         print(_format_output(out, compact=compact))
-        return 0 if out.get("ok") else 1
+        return exit_code_for(out)
 
     if args.command == "tray":
-        out = _handle_tray_cmd(args.action)
-        out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+        out = _handle_tray_cmd(args.action, request_id=request_id)
+        out = _attach_cli_ms(out, round((time.perf_counter() - t_start) * 1000.0, 2), request_id=request_id)
         print(_format_output(out, compact=compact))
-        return 0 if out.get("ok") else 1
+        return exit_code_for(out)
 
     cmd = args.command
     payload_args: dict[str, Any] = vars(args).copy()
     payload_args.pop("command", None)
     payload_args.pop("debug", None)
     payload_args.pop("compact", None)
+    payload_args.pop("policy", None)
+    payload_args.pop("approve_tools", None)
+    payload_args.pop("idempotency_key", None)
+    payload_args.pop("state_id", None)
+    payload_args.pop("request_id", None)
+    payload_args.pop("include_cursor", None)
+
+    if policy != "auto":
+        payload_args["policy"] = policy
+    if approve_tools:
+        payload_args["approve_tools"] = True
+    if idempotency_key is not None:
+        payload_args["idempotency_key"] = idempotency_key
+    if state_id is not None:
+        payload_args["state_id"] = state_id
+    if request_id is not None:
+        payload_args["request_id"] = request_id
+    if include_cursor:
+        payload_args["include_cursor"] = True
 
     if cmd == "double_click":
         cmd = "click"
@@ -582,16 +820,58 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "batch":
         steps_list, err = _load_batch_steps(payload_args.pop("steps", None), payload_args.pop("steps_file", None))
         if err is not None:
-            err["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
-            print(_format_output(err, compact=compact))
-            return 1
+            out = _attach_cli_ms(err, round((time.perf_counter() - t_start) * 1000.0, 2), request_id=request_id)
+            print(_format_output(out, compact=compact))
+            return exit_code_for(out)
         payload_args["steps"] = steps_list
+    elif cmd == "terminal_run":
+        shell_cmd = payload_args.pop("shell_command", None)
+        if shell_cmd is not None:
+            payload_args["command"] = shell_cmd
+    elif cmd == "file_write":
+        content_file = payload_args.pop("content_file", None)
+        content_val = payload_args.get("content")
+        if content_file:
+            p = Path(content_file)
+            if not p.exists() or not p.is_file():
+                out = _attach_cli_ms(
+                    err_envelope("FILE_NOT_FOUND", f"Content file not found: {content_file}", request_id=request_id),
+                    round((time.perf_counter() - t_start) * 1000.0, 2),
+                    request_id=request_id,
+                )
+                print(_format_output(out, compact=compact))
+                return exit_code_for(out)
+            try:
+                payload_args["content"] = p.read_text(encoding="utf-8")
+            except OSError as exc:
+                out = _attach_cli_ms(
+                    err_envelope("INVALID_PATH", f"Failed to read content file '{content_file}': {exc}", request_id=request_id),
+                    round((time.perf_counter() - t_start) * 1000.0, 2),
+                    request_id=request_id,
+                )
+                print(_format_output(out, compact=compact))
+                return exit_code_for(out)
+        elif content_val is None:
+            out = _attach_cli_ms(
+                err_envelope("INVALID_ACTION", "Provide --content or --content-file for file_write.", request_id=request_id),
+                round((time.perf_counter() - t_start) * 1000.0, 2),
+                request_id=request_id,
+            )
+            print(_format_output(out, compact=compact))
+            return exit_code_for(out)
+
+    rpc_timeout = 30.0
+    if cmd == "terminal_run" and payload_args.get("timeout_s") is not None:
+        try:
+            rpc_timeout = max(30.0, float(payload_args["timeout_s"]) + 10.0)
+        except (TypeError, ValueError):
+            pass
 
     # Direct RPC first — avoids pre-flight ping TCP handshake on every warm call
-    out = _send_rpc_with_autostart(cmd, payload_args, debug=debug)
-    out["cli_total_ms"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+    out = _send_rpc_with_autostart(cmd, payload_args, debug=debug, timeout=rpc_timeout)
+    out = _attach_cli_ms(out, round((time.perf_counter() - t_start) * 1000.0, 2), request_id=request_id)
     print(_format_output(out, compact=compact))
-    return 0 if out.get("ok") else 1
+    return exit_code_for(out)
 
 
 if __name__ == "__main__":

@@ -68,19 +68,35 @@ def test_elevation_required_guard() -> None:
         assert not res["ok"]
         assert res["code"] == "ELEVATION_REQUIRED"
 
+        env = router.execute("click", {"text": "OK"})
+        assert env["ok"] is False
+        assert isinstance(env.get("request_id"), str) and env["request_id"]
+        assert env["error"]["code"] == "ELEVATION_REQUIRED"
+        assert env["error"]["retryable"] is False
+        assert env["error"]["uncertain"] is False
+        assert isinstance(env["error"]["message"], str) and env["error"]["message"]
+
 
 def test_batch_stops_on_error() -> None:
     router = FallbackRouter()
-    res = router.batch(
-        {
-            "steps": [
-                {"action": "sleep", "ms": 5},
-                {"action": "hotkey", "keys": "win+l"},
-                {"action": "sleep", "ms": 5},
-            ]
-        }
-    )
+    payload = {
+        "steps": [
+            {"action": "sleep", "ms": 5},
+            {"action": "hotkey", "keys": "win+l"},
+            {"action": "sleep", "ms": 5},
+        ]
+    }
+    res = router.batch(payload)
     assert not res["ok"]
     assert res["failed_step"] == 1
     assert res["code"] == "BLOCKED_SHORTCUT"
     assert len(res["results"]) == 2
+
+    env = router.execute("batch", payload)
+    assert env["ok"] is False
+    assert isinstance(env.get("request_id"), str) and env["request_id"]
+    assert env["error"]["code"] == "BLOCKED_SHORTCUT"
+    assert env["error"]["retryable"] is False
+    assert env["error"]["uncertain"] is False
+    assert env["error"]["details"]["failed_step"] == 1
+    assert len(env["error"]["details"]["results"]) == 2

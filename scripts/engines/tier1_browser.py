@@ -53,6 +53,9 @@ _ACTIVE_TARGET_ID: str | None = None
 _ACTIVE_TARGET_WS: str | None = None
 _ACTIVE_ENDPOINT_META: dict[str, Any] | None = None
 
+_NAV_GEN_LOCK = threading.RLock()
+_NAV_GENERATIONS: dict[str, int] = {}
+
 
 def discover_browsers(refresh: bool = False) -> dict[str, str]:
     """Dynamically locate Chrome, Edge, and Brave executables via Registry & standard dirs (cached)."""
@@ -393,16 +396,446 @@ def find_cdp_endpoint(
     return None
 
 
+def _normalize_download_state(raw_state: Any) -> str:
+    low = str(raw_state or "inProgress").strip().lower()
+    if low == "completed":
+        return "completed"
+    if low in ("canceled", "cancelled"):
+        return "canceled"
+    return "inProgress"
+
+
+def _compute_progress_pct(received_bytes: int, total_bytes: int, state: str) -> float:
+    if state == "completed":
+        return 100.0
+    if total_bytes > 0:
+        return round(min(100.0, max(0.0, (received_bytes / total_bytes) * 100.0)), 2)
+    return 0.0
+
+
+class DownloadTracker:
+    """Thread-safe tracker for CDP Browser/Page download lifecycle events."""
+
+    _WILL_BEGIN_EVENTS: frozenset[str] = frozenset(
+        {"Browser.downloadWillBegin", "Page.downloadWillBegin"}
+    )
+    _PROGRESS_EVENTS: frozenset[str] = frozenset(
+        {"Browser.downloadProgress", "Page.downloadProgress"}
+    )
+
+    def __init__(self, max_entries: int = 500) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self._lock = threading.RLock()
+        self._downloads: dict[str, dict[str, Any]] = {}
+        self._order: list[str] = []
+        self._download_dir: str | None = None
+        self._behavior: str = "allow"
+
+    def set_download_dir(self, download_dir: str | None, behavior: str = "allow") -> None:
+        with self._lock:
+            self._download_dir = str(download_dir) if download_dir else None
+            self._behavior = str(behavior or "allow")
+
+    def get_download_dir(self) -> str | None:
+        with self._lock:
+            return self._download_dir
+
+    def _compute_target_path(
+        self,
+        *,
+        guid: str,
+        suggested_filename: str,
+        download_dir: str | None,
+        behavior: str,
+        explicit_path: str | None = None,
+    ) -> str | None:
+        if explicit_path:
+            return str(explicit_path)
+        if not download_dir:
+            return None
+        base = Path(download_dir)
+        if behavior == "allowAndName":
+            return str(base / guid)
+        safe_name = Path(suggested_filename).name if suggested_filename else ""
+        return str(base / (safe_name or guid))
+
+    def _evict_if_needed(self) -> None:
+        while len(self._order) > self.max_entries:
+            victim_idx: int | None = None
+            for idx, gid in enumerate(self._order):
+                rec = self._downloads.get(gid)
+                if rec and rec.get("state") != "inProgress":
+                    victim_idx = idx
+                    break
+            if victim_idx is None:
+                victim_idx = 0
+            victim_guid = self._order.pop(victim_idx)
+            self._downloads.pop(victim_guid, None)
+
+    def handle_cdp_event(self, method: str, params: dict[str, Any] | None) -> bool:
+        """Process Browser/Page download events. Returns True if handled."""
+        if method not in self._WILL_BEGIN_EVENTS and method not in self._PROGRESS_EVENTS:
+            return False
+        data = params if isinstance(params, dict) else {}
+        guid = str(data.get("guid") or "").strip()
+        if not guid:
+            return False
+        now = time.time()
+
+        with self._lock:
+            existing = self._downloads.get(guid)
+            if method in self._WILL_BEGIN_EVENTS:
+                url = str(data.get("url") or (existing.get("url") if existing else "") or "")
+                suggested = str(
+                    data.get("suggestedFilename")
+                    or (existing.get("suggested_filename") if existing else "")
+                    or ""
+                )
+                d_dir = (existing.get("download_dir") if existing else None) or self._download_dir
+                target_path = self._compute_target_path(
+                    guid=guid,
+                    suggested_filename=suggested,
+                    download_dir=d_dir,
+                    behavior=self._behavior,
+                    explicit_path=data.get("filePath"),
+                )
+                if existing is None:
+                    self._downloads[guid] = {
+                        "guid": guid,
+                        "url": url,
+                        "suggested_filename": suggested,
+                        "target_path": target_path,
+                        "state": "inProgress",
+                        "received_bytes": 0,
+                        "total_bytes": 0,
+                        "progress_pct": 0.0,
+                        "started_at": now,
+                        "updated_at": now,
+                        "download_dir": d_dir,
+                    }
+                    self._order.append(guid)
+                    self._evict_if_needed()
+                else:
+                    existing["url"] = url
+                    existing["suggested_filename"] = suggested
+                    existing["download_dir"] = d_dir
+                    if target_path:
+                        existing["target_path"] = target_path
+                    existing["updated_at"] = now
+                return True
+
+            # downloadProgress
+            try:
+                received = max(0, int(data.get("receivedBytes") or 0))
+            except (TypeError, ValueError):
+                received = 0
+            try:
+                total = max(0, int(data.get("totalBytes") or 0))
+            except (TypeError, ValueError):
+                total = 0
+            state = _normalize_download_state(data.get("state"))
+            pct = _compute_progress_pct(received, total, state)
+            explicit_path = data.get("filePath")
+
+            if existing is None:
+                d_dir = self._download_dir
+                target_path = self._compute_target_path(
+                    guid=guid,
+                    suggested_filename="",
+                    download_dir=d_dir,
+                    behavior=self._behavior,
+                    explicit_path=explicit_path,
+                )
+                self._downloads[guid] = {
+                    "guid": guid,
+                    "url": "",
+                    "suggested_filename": "",
+                    "target_path": target_path,
+                    "state": state,
+                    "received_bytes": received,
+                    "total_bytes": total,
+                    "progress_pct": pct,
+                    "started_at": now,
+                    "updated_at": now,
+                    "download_dir": d_dir,
+                }
+                self._order.append(guid)
+                self._evict_if_needed()
+            else:
+                existing["received_bytes"] = received
+                existing["total_bytes"] = total if total > 0 else int(existing.get("total_bytes") or 0)
+                existing["state"] = state
+                existing["progress_pct"] = _compute_progress_pct(
+                    existing["received_bytes"], existing["total_bytes"], state
+                )
+                if explicit_path:
+                    existing["target_path"] = str(explicit_path)
+                elif not existing.get("target_path"):
+                    existing["target_path"] = self._compute_target_path(
+                        guid=guid,
+                        suggested_filename=str(existing.get("suggested_filename") or ""),
+                        download_dir=existing.get("download_dir") or self._download_dir,
+                        behavior=self._behavior,
+                    )
+                existing["updated_at"] = now
+            return True
+
+    def list_downloads(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(self._downloads[gid]) for gid in self._order if gid in self._downloads]
+
+    def get(self, guid: str) -> dict[str, Any] | None:
+        key = str(guid or "").strip()
+        if not key:
+            return None
+        with self._lock:
+            rec = self._downloads.get(key)
+            return dict(rec) if rec is not None else None
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            items = [dict(self._downloads[gid]) for gid in self._order if gid in self._downloads]
+            in_progress = sum(1 for it in items if it["state"] == "inProgress")
+            completed = sum(1 for it in items if it["state"] == "completed")
+            canceled = sum(1 for it in items if it["state"] == "canceled")
+            return {
+                "download_dir": self._download_dir,
+                "count": len(items),
+                "in_progress": in_progress,
+                "completed": completed,
+                "canceled": canceled,
+                "latest": items[-1] if items else None,
+                "items": items,
+            }
+
+    def progress(self, guid: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if guid:
+                key = str(guid).strip()
+                rec = self._downloads.get(key)
+                if rec is None:
+                    return {
+                        "ok": False,
+                        "code": "DOWNLOAD_NOT_FOUND",
+                        "tier": "tier1_browser",
+                        "guid": key,
+                        "error": f"No tracked download with guid '{key}'.",
+                    }
+                return {
+                    "ok": True,
+                    "tier": "tier1_browser",
+                    "guid": rec["guid"],
+                    "state": rec["state"],
+                    "received_bytes": rec["received_bytes"],
+                    "total_bytes": rec["total_bytes"],
+                    "progress_pct": rec["progress_pct"],
+                    "target_path": rec["target_path"],
+                }
+
+            items = [
+                {
+                    "guid": self._downloads[gid]["guid"],
+                    "suggested_filename": self._downloads[gid]["suggested_filename"],
+                    "state": self._downloads[gid]["state"],
+                    "received_bytes": self._downloads[gid]["received_bytes"],
+                    "total_bytes": self._downloads[gid]["total_bytes"],
+                    "progress_pct": self._downloads[gid]["progress_pct"],
+                }
+                for gid in self._order
+                if gid in self._downloads
+            ]
+            active_count = sum(1 for it in items if it["state"] == "inProgress")
+            if not items:
+                overall_pct = 0.0
+            else:
+                has_unknown_active = any(
+                    it["state"] == "inProgress" and it["total_bytes"] <= 0 for it in items
+                )
+                total_all = sum(it["total_bytes"] for it in items if it["total_bytes"] > 0)
+                recv_all = sum(it["received_bytes"] for it in items if it["total_bytes"] > 0)
+                if total_all > 0 and not has_unknown_active:
+                    overall_pct = round(min(100.0, max(0.0, (recv_all / total_all) * 100.0)), 2)
+                else:
+                    overall_pct = round(sum(it["progress_pct"] for it in items) / len(items), 2)
+            return {
+                "ok": True,
+                "tier": "tier1_browser",
+                "count": len(items),
+                "active_count": active_count,
+                "overall_pct": overall_pct,
+                "items": items,
+            }
+
+    def clear(self) -> None:
+        with self._lock:
+            self._downloads.clear()
+            self._order.clear()
+            self._download_dir = None
+            self._behavior = "allow"
+
+
+class BrowserContextTracker:
+    """Thread-safe tracker for CDP isolated browser contexts and their associated targets."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._contexts: dict[str, dict[str, Any]] = {}
+        self._target_to_context: dict[str, str] = {}
+
+    def add(
+        self,
+        context_id: str,
+        *,
+        dispose_on_detach: bool = False,
+        proxy_server: str | None = None,
+    ) -> dict[str, Any]:
+        cid = str(context_id).strip()
+        with self._lock:
+            rec = {
+                "context_id": cid,
+                "dispose_on_detach": bool(dispose_on_detach),
+                "proxy_server": str(proxy_server) if proxy_server else None,
+                "created_at": time.time(),
+                "target_ids": [],
+            }
+            self._contexts[cid] = rec
+            return {**rec, "target_ids": list(rec["target_ids"])}
+
+    def attach_target(self, context_id: str, target_id: str) -> None:
+        cid = str(context_id or "").strip()
+        tid = str(target_id or "").strip()
+        if not cid or not tid:
+            return
+        with self._lock:
+            rec = self._contexts.get(cid)
+            if rec is None:
+                rec = {
+                    "context_id": cid,
+                    "dispose_on_detach": False,
+                    "proxy_server": None,
+                    "created_at": time.time(),
+                    "target_ids": [],
+                }
+                self._contexts[cid] = rec
+            if tid not in rec["target_ids"]:
+                rec["target_ids"].append(tid)
+            self._target_to_context[tid] = cid
+
+    def remove_target(self, target_id: str) -> None:
+        tid = str(target_id or "").strip()
+        if not tid:
+            return
+        with self._lock:
+            cid = self._target_to_context.pop(tid, None)
+            if cid and cid in self._contexts:
+                self._contexts[cid]["target_ids"] = [
+                    t for t in self._contexts[cid]["target_ids"] if t != tid
+                ]
+
+    def remove(self, context_id: str) -> dict[str, Any] | None:
+        cid = str(context_id or "").strip()
+        with self._lock:
+            rec = self._contexts.pop(cid, None)
+            if rec is None:
+                return None
+            tids = list(rec.get("target_ids") or [])
+            for tid in tids:
+                if self._target_to_context.get(tid) == cid:
+                    self._target_to_context.pop(tid, None)
+            return {**rec, "target_ids": tids}
+
+    def reconcile(self, live_context_ids: list[str]) -> list[str]:
+        """Drop tracked contexts no longer present on the browser and return remaining tracked IDs."""
+        live_set = {str(c).strip() for c in live_context_ids if str(c).strip()}
+        with self._lock:
+            for cid in list(self._contexts.keys()):
+                if cid not in live_set:
+                    self.remove(cid)
+            return list(self._contexts.keys())
+
+    def get(self, context_id: str) -> dict[str, Any] | None:
+        cid = str(context_id or "").strip()
+        with self._lock:
+            rec = self._contexts.get(cid)
+            if rec is None:
+                return None
+            return {**rec, "target_ids": list(rec["target_ids"])}
+
+    def target_ids(self, context_id: str) -> list[str]:
+        cid = str(context_id or "").strip()
+        with self._lock:
+            rec = self._contexts.get(cid)
+            return list(rec["target_ids"]) if rec else []
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._contexts)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._contexts.clear()
+            self._target_to_context.clear()
+
+
+def _bump_nav_generation(*keys: str | None) -> int:
+    norm_keys: list[str] = []
+    for k in keys:
+        s = str(k or "").strip()
+        if not s or s == "direct" or s in norm_keys:
+            continue
+        norm_keys.append(s)
+    with _NAV_GEN_LOCK:
+        if not norm_keys:
+            return 0
+        next_gen = max((_NAV_GENERATIONS.get(k, 0) for k in norm_keys), default=0) + 1
+        for k in norm_keys:
+            _NAV_GENERATIONS[k] = next_gen
+        return next_gen
+
+
+def _drop_nav_generation(*keys: str | None) -> None:
+    with _NAV_GEN_LOCK:
+        for k in keys:
+            s = str(k or "").strip()
+            if s and s != "direct":
+                _NAV_GENERATIONS.pop(s, None)
+
+
+def get_nav_generation(cdp_url_or_target: str | None = None) -> int:
+    """Return the monotonic navigation/ref generation for a CDP WebSocket URL or target ID."""
+    key = str(cdp_url_or_target or "").strip()
+    if not key:
+        with _ACTIVE_LOCK:
+            candidates = [_ACTIVE_TARGET_WS, _ACTIVE_TARGET_ID]
+        with _NAV_GEN_LOCK:
+            vals = [
+                _NAV_GENERATIONS.get(str(c), 0)
+                for c in candidates
+                if c and str(c) != "direct"
+            ]
+            return max(vals, default=0)
+    with _NAV_GEN_LOCK:
+        return int(_NAV_GENERATIONS.get(key, 0))
+
+
 class CDPClient:
     """Thread-safe synchronous CDP WebSocket client (supports both pooled reuse and context-manager usage)."""
 
-    def __init__(self, ws_url: str, timeout: float = 4.0, target_id: str | None = None):
+    def __init__(
+        self,
+        ws_url: str,
+        timeout: float = 4.0,
+        target_id: str | None = None,
+        event_handler: Callable[[str, dict[str, Any]], None] | None = None,
+    ):
         self.ws_url = ws_url
         self.timeout = timeout
         self.target_id = target_id
         self._msg_id = 0
         self._ws: Any = None
         self._lock = threading.RLock()
+        self._event_handler = event_handler
+        self.events_received: int = 0
         self.last_used: float = time.monotonic()
 
     @property
@@ -431,6 +864,57 @@ class CDPClient:
     def __exit__(self, *_args: Any) -> None:
         self.close()
 
+    def _dispatch_event(self, msg: dict[str, Any]) -> None:
+        method = msg.get("method")
+        if not isinstance(method, str) or not method:
+            return
+        params = msg.get("params")
+        payload = params if isinstance(params, dict) else {}
+        self.events_received += 1
+        handler = self._event_handler
+        if handler is not None:
+            try:
+                handler(method, payload)
+            except Exception:
+                pass
+
+    def pump_events(self, timeout: float = 0.01, max_events: int = 64) -> int:
+        """Non-blockingly drain buffered CDP events without disturbing active call() correlation."""
+        if not self._lock.acquire(blocking=False):
+            return 0
+        drained = 0
+        try:
+            if self._ws is None:
+                return 0
+            limit = max(1, int(max_events))
+            first_wait = max(0.001, float(timeout))
+            next_wait = min(first_wait, 0.005)
+            for idx in range(limit):
+                wait_s = first_wait if idx == 0 else next_wait
+                try:
+                    raw = self._ws.recv(timeout=wait_s)
+                except (TimeoutError, IndexError):
+                    break
+                except (ConnectionError, OSError):
+                    self.close()
+                    break
+                except Exception as exc:
+                    exc_name = type(exc).__name__.lower()
+                    if "closed" in exc_name:
+                        self.close()
+                    break
+                try:
+                    msg = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(msg, dict) and "method" in msg and "id" not in msg:
+                    self._dispatch_event(msg)
+                    drained += 1
+                self.last_used = time.monotonic()
+            return drained
+        finally:
+            self._lock.release()
+
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
         with self._lock:
             if self._ws is None:
@@ -444,11 +928,13 @@ class CDPClient:
                 while time.perf_counter() < deadline:
                     raw = self._ws.recv(timeout=max(0.05, deadline - time.perf_counter()))
                     msg = json.loads(raw)
-                    if msg.get("id") == req_id:
+                    if isinstance(msg, dict) and msg.get("id") == req_id:
                         self.last_used = time.monotonic()
                         if "error" in msg:
                             raise RuntimeError(msg["error"].get("message", "CDP error"))
                         return msg.get("result", {})
+                    if isinstance(msg, dict) and "method" in msg and "id" not in msg:
+                        self._dispatch_event(msg)
                 raise TimeoutError(f"CDP call '{method}' timed out.")
             except TimeoutError:
                 raise
@@ -478,8 +964,27 @@ class CDPSessionPool:
         self._lock = threading.RLock()
         self._sessions: dict[str, CDPClient] = {}
         self._target_to_ws: dict[str, str] = {}
+        self.downloads = DownloadTracker()
+        self.contexts = BrowserContextTracker()
+        self._event_handlers: list[Callable[[str, dict[str, Any]], None]] = [
+            self.downloads.handle_cdp_event
+        ]
         self.connect_count: int = 0
         self.reuse_count: int = 0
+
+    def register_event_handler(self, handler: Callable[[str, dict[str, Any]], None]) -> None:
+        with self._lock:
+            if handler not in self._event_handlers:
+                self._event_handlers.append(handler)
+
+    def _dispatch_event(self, method: str, params: dict[str, Any]) -> None:
+        with self._lock:
+            handlers = list(self._event_handlers)
+        for handler in handlers:
+            try:
+                handler(method, params)
+            except Exception:
+                pass
 
     def acquire(self, ws_url: str, target_id: str | None = None, timeout: float = 4.0) -> tuple[CDPClient, bool]:
         """Return (client, was_reused). Reuses open pooled session or connects a fresh one."""
@@ -492,13 +997,32 @@ class CDPSessionPool:
                     self._target_to_ws[target_id] = ws_url
                 return existing, True
 
-            client = CDPClient(ws_url, timeout=timeout, target_id=target_id)
+            client = CDPClient(
+                ws_url,
+                timeout=timeout,
+                target_id=target_id,
+                event_handler=self._dispatch_event,
+            )
             client.connect()
             self._sessions[ws_url] = client
             if target_id:
                 self._target_to_ws[target_id] = ws_url
             self.connect_count += 1
             return client, False
+
+    def pump_events(self, timeout: float = 0.01, max_events: int = 64) -> int:
+        """Drain buffered CDP events from all currently open pooled sessions."""
+        with self._lock:
+            clients = [(url, client) for url, client in self._sessions.items() if client.is_open]
+        total = 0
+        closed_urls: list[str] = []
+        for url, client in clients:
+            total += client.pump_events(timeout=timeout, max_events=max_events)
+            if not client.is_open:
+                closed_urls.append(url)
+        for url in closed_urls:
+            self.evict(ws_url=url)
+        return total
 
     def evict(self, ws_url: str | None = None, target_id: str | None = None) -> None:
         with self._lock:
@@ -539,10 +1063,14 @@ class CDPSessionPool:
                 "active_sessions": sum(1 for c in self._sessions.values() if c.is_open),
                 "connect_count": self.connect_count,
                 "reuse_count": self.reuse_count,
+                "downloads_count": len(self.downloads.list_downloads()),
+                "tracked_contexts": self.contexts.count(),
             }
 
 
 CDP_POOL = CDPSessionPool()
+DOWNLOAD_TRACKER = CDP_POOL.downloads
+CONTEXT_TRACKER = CDP_POOL.contexts
 
 
 def close_cdp_pool() -> None:
@@ -550,6 +1078,10 @@ def close_cdp_pool() -> None:
     global _ACTIVE_TARGET_ID, _ACTIVE_TARGET_WS, _ACTIVE_ENDPOINT_META
     CDP_POOL.close_all()
     DOM_REF_CACHE.clear()
+    DOWNLOAD_TRACKER.clear()
+    CONTEXT_TRACKER.clear()
+    with _NAV_GEN_LOCK:
+        _NAV_GENERATIONS.clear()
     with _ACTIVE_LOCK:
         _ACTIVE_TARGET_ID = None
         _ACTIVE_TARGET_WS = None
@@ -1163,6 +1695,7 @@ def snapshot_dom(
             url=page_url,
             title=page_title,
         )
+        nav_gen = _bump_nav_generation(target_id, ws_url)
 
         return {
             "ok": True,
@@ -1171,6 +1704,7 @@ def snapshot_dom(
             "url": page_url,
             "title": page_title,
             "target_id": target_id,
+            "nav_generation": nav_gen,
             "count": len(elements),
             "total_found": int(data.get("total_found", len(elements))),
             "elements": elements,
@@ -1198,7 +1732,7 @@ def navigate(
     wait_mode = str(wait_until or "load").lower()
     timeout_s = max(0.5, int(timeout_ms) / 1000.0)
 
-    def _op(cdp: CDPClient, target_id: str | None, _ws: str) -> dict[str, Any]:
+    def _op(cdp: CDPClient, target_id: str | None, ws_url: str) -> dict[str, Any]:
         nav_res = cdp.call("Page.navigate", {"url": target_url}, timeout=max(4.0, timeout_s))
         if nav_res.get("errorText"):
             return {
@@ -1210,6 +1744,7 @@ def navigate(
             }
 
         DOM_REF_CACHE.invalidate_target(target_id)
+        nav_gen = _bump_nav_generation(target_id, ws_url)
 
         if wait_mode != "none":
             deadline = time.perf_counter() + timeout_s
@@ -1236,6 +1771,7 @@ def navigate(
             "url": meta.get("url", target_url),
             "title": meta.get("title", ""),
             "wait_until": wait_mode,
+            "nav_generation": nav_gen,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
@@ -1246,17 +1782,19 @@ def back(cdp_port: int | None = None, cdp_url: str | None = None) -> dict[str, A
     """Navigate backward in browser history."""
     t0 = time.perf_counter()
 
-    def _op(cdp: CDPClient, target_id: str | None, _ws: str) -> dict[str, Any]:
+    def _op(cdp: CDPClient, target_id: str | None, ws_url: str) -> dict[str, Any]:
         hist = cdp.call("Page.getNavigationHistory")
         idx = int(hist.get("currentIndex", 0))
         entries = hist.get("entries") or []
         if idx > 0 and idx - 1 < len(entries):
             cdp.call("Page.navigateToHistoryEntry", {"entryId": entries[idx - 1]["id"]})
             DOM_REF_CACHE.invalidate_target(target_id)
+            nav_gen = _bump_nav_generation(target_id, ws_url)
             time.sleep(0.08)
         else:
             cdp.eval_js("history.back()", await_promise=False)
             DOM_REF_CACHE.invalidate_target(target_id)
+            nav_gen = _bump_nav_generation(target_id, ws_url)
 
         gate = check_page_gate(cdp)
         if gate:
@@ -1268,6 +1806,7 @@ def back(cdp_port: int | None = None, cdp_url: str | None = None) -> dict[str, A
             "background": True,
             "url": meta.get("url", ""),
             "title": meta.get("title", ""),
+            "nav_generation": nav_gen,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
@@ -1278,17 +1817,19 @@ def forward(cdp_port: int | None = None, cdp_url: str | None = None) -> dict[str
     """Navigate forward in browser history."""
     t0 = time.perf_counter()
 
-    def _op(cdp: CDPClient, target_id: str | None, _ws: str) -> dict[str, Any]:
+    def _op(cdp: CDPClient, target_id: str | None, ws_url: str) -> dict[str, Any]:
         hist = cdp.call("Page.getNavigationHistory")
         idx = int(hist.get("currentIndex", 0))
         entries = hist.get("entries") or []
         if idx + 1 < len(entries):
             cdp.call("Page.navigateToHistoryEntry", {"entryId": entries[idx + 1]["id"]})
             DOM_REF_CACHE.invalidate_target(target_id)
+            nav_gen = _bump_nav_generation(target_id, ws_url)
             time.sleep(0.08)
         else:
             cdp.eval_js("history.forward()", await_promise=False)
             DOM_REF_CACHE.invalidate_target(target_id)
+            nav_gen = _bump_nav_generation(target_id, ws_url)
 
         gate = check_page_gate(cdp)
         if gate:
@@ -1300,6 +1841,7 @@ def forward(cdp_port: int | None = None, cdp_url: str | None = None) -> dict[str
             "background": True,
             "url": meta.get("url", ""),
             "title": meta.get("title", ""),
+            "nav_generation": nav_gen,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
@@ -1318,9 +1860,10 @@ def reload(
     wait_mode = str(wait_until or "load").lower()
     timeout_s = max(0.5, int(timeout_ms) / 1000.0)
 
-    def _op(cdp: CDPClient, target_id: str | None, _ws: str) -> dict[str, Any]:
+    def _op(cdp: CDPClient, target_id: str | None, ws_url: str) -> dict[str, Any]:
         cdp.call("Page.reload", {"ignoreCache": bool(ignore_cache)})
         DOM_REF_CACHE.invalidate_target(target_id)
+        nav_gen = _bump_nav_generation(target_id, ws_url)
         if wait_mode != "none":
             time.sleep(0.05)
             deadline = time.perf_counter() + timeout_s
@@ -1345,6 +1888,7 @@ def reload(
             "background": True,
             "url": meta.get("url", ""),
             "title": meta.get("title", ""),
+            "nav_generation": nav_gen,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
@@ -1385,13 +1929,15 @@ def new_tab(
     url: str = "about:blank",
     cdp_port: int | None = None,
     cdp_url: str | None = None,
+    browser_context_id: str | None = None,
 ) -> dict[str, Any]:
-    """Open a new browser tab and set it as the active target."""
+    """Open a new browser tab (optionally in an isolated browser context) and set it as the active target."""
     global _ACTIVE_TARGET_ID, _ACTIVE_TARGET_WS
     t0 = time.perf_counter()
     target_url = str(url or "about:blank").strip() or "about:blank"
     if "://" not in target_url and not target_url.startswith(("about:", "data:", "chrome:", "edge:", "file:")):
         target_url = f"https://{target_url}"
+    ctx_id = str(browser_context_id).strip() if browser_context_id else None
 
     ep = find_cdp_endpoint(cdp_port=cdp_port, cdp_url=cdp_url, bypass_cache=True)
     if not ep:
@@ -1400,10 +1946,15 @@ def new_tab(
     new_id: str | None = None
     new_ws: str | None = None
 
-    # Prefer CDP Target.createTarget over pooled WS; fallback to HTTP /json/new
+    create_params: dict[str, Any] = {"url": target_url}
+    if ctx_id:
+        create_params["browserContextId"] = ctx_id
+
+    # Prefer CDP Target.createTarget over pooled WS; fallback to HTTP /json/new (default context only)
+    create_err: str | None = None
     try:
         res = _run_cdp(
-            lambda cdp, _tid, _ws: {"ok": True, "res": cdp.call("Target.createTarget", {"url": target_url})},
+            lambda cdp, _tid, _ws: {"ok": True, "res": cdp.call("Target.createTarget", create_params)},
             cdp_port=cdp_port,
             cdp_url=cdp_url,
             preferred_ws_url=ep["page"]["webSocketDebuggerUrl"],
@@ -1411,8 +1962,20 @@ def new_tab(
         )
         if res.get("ok"):
             new_id = str((res.get("res") or {}).get("targetId") or "") or None
-    except Exception:
+        else:
+            create_err = str(res.get("error") or "")
+    except Exception as exc:
         new_id = None
+        create_err = str(exc)
+
+    if not new_id and ctx_id:
+        return {
+            "ok": False,
+            "code": "NEW_TAB_FAILED",
+            "tier": "tier1_browser",
+            "browser_context_id": ctx_id,
+            "error": create_err or f"Failed to create target in browser context '{ctx_id}'.",
+        }
 
     if not new_id and ep.get("port"):
         try:
@@ -1431,6 +1994,8 @@ def new_tab(
             return {"ok": False, "code": "NEW_TAB_FAILED", "tier": "tier1_browser", "error": str(exc)}
 
     if new_id:
+        if ctx_id:
+            CONTEXT_TRACKER.attach_target(ctx_id, new_id)
         with _ACTIVE_LOCK:
             _ACTIVE_TARGET_ID = new_id
             _ACTIVE_TARGET_WS = new_ws
@@ -1439,7 +2004,7 @@ def new_tab(
         if refreshed and refreshed["page"].get("id") == new_id:
             new_ws = refreshed["page"].get("webSocketDebuggerUrl")
 
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "tier": "tier1_browser",
         "target_id": new_id,
@@ -1447,6 +2012,9 @@ def new_tab(
         "url": target_url,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
+    if ctx_id:
+        out["browser_context_id"] = ctx_id
+    return out
 
 
 def _match_tab(pages: list[dict[str, Any]], query: str | int) -> tuple[int, dict[str, Any]] | None:
@@ -1609,6 +2177,8 @@ def close_tab(
 
     CDP_POOL.evict(ws_url=ws_url, target_id=target_id)
     DOM_REF_CACHE.invalidate_target(target_id)
+    CONTEXT_TRACKER.remove_target(target_id)
+    _drop_nav_generation(target_id, ws_url)
     with _ACTIVE_LOCK:
         if _ACTIVE_TARGET_ID == target_id:
             _ACTIVE_TARGET_ID = None
@@ -2445,3 +3015,506 @@ def extract_browser(
         preferred_target_id=ref_entry.get("target_id") if ref_entry else None,
         timeout=3.0,
     )
+
+
+_ALLOWED_DOWNLOAD_BEHAVIORS: frozenset[str] = frozenset(
+    {"allow", "allowAndName", "deny", "default"}
+)
+
+
+def set_download_dir(
+    download_dir: str,
+    *,
+    behavior: str = "allow",
+    browser_context_id: str | None = None,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """Configure CDP download directory and enable download lifecycle events."""
+    t0 = time.perf_counter()
+    raw_dir = str(download_dir or "").strip()
+    if not raw_dir:
+        return {
+            "ok": False,
+            "code": "MISSING_DOWNLOAD_DIR",
+            "tier": "tier1_browser",
+            "error": "Provide a download directory path.",
+        }
+    if "\x00" in raw_dir:
+        return {
+            "ok": False,
+            "code": "INVALID_DOWNLOAD_DIR",
+            "tier": "tier1_browser",
+            "error": "Download directory path contains null byte.",
+        }
+    eff_behavior = str(behavior or "allow").strip()
+    if eff_behavior not in _ALLOWED_DOWNLOAD_BEHAVIORS:
+        return {
+            "ok": False,
+            "code": "INVALID_BEHAVIOR",
+            "tier": "tier1_browser",
+            "error": f"Unsupported download behavior '{eff_behavior}'. Use allow, allowAndName, deny, or default.",
+        }
+
+    resolved_dir = Path(raw_dir).expanduser().resolve()
+    allow_downloads = eff_behavior in ("allow", "allowAndName")
+    if allow_downloads:
+        try:
+            resolved_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "code": "INVALID_DOWNLOAD_DIR",
+                "tier": "tier1_browser",
+                "download_dir": str(resolved_dir),
+                "error": str(exc),
+            }
+
+    ctx_id = str(browser_context_id).strip() if browser_context_id else None
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "behavior": eff_behavior,
+            "eventsEnabled": allow_downloads,
+        }
+        if allow_downloads:
+            params["downloadPath"] = str(resolved_dir)
+        if ctx_id:
+            params["browserContextId"] = ctx_id
+
+        fallback_used: str | None = None
+        try:
+            cdp.call("Browser.setDownloadBehavior", params)
+        except RuntimeError as primary_exc:
+            page_params: dict[str, Any] = {"behavior": eff_behavior}
+            if allow_downloads:
+                page_params["downloadPath"] = str(resolved_dir)
+            try:
+                cdp.call("Page.setDownloadBehavior", page_params)
+                fallback_used = "Page.setDownloadBehavior"
+            except RuntimeError:
+                raise primary_exc
+
+        DOWNLOAD_TRACKER.set_download_dir(
+            str(resolved_dir) if allow_downloads else None,
+            behavior=eff_behavior,
+        )
+        out: dict[str, Any] = {
+            "ok": True,
+            "tier": "tier1_browser",
+            "download_dir": str(resolved_dir),
+            "behavior": eff_behavior,
+            "events_enabled": allow_downloads,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if fallback_used:
+            out["fallback"] = fallback_used
+        if ctx_id:
+            out["browser_context_id"] = ctx_id
+        return out
+
+    return _run_cdp(_op, cdp_port=cdp_port, cdp_url=cdp_url, timeout=4.0)
+
+
+def list_downloads() -> dict[str, Any]:
+    """Return all tracked downloads after draining pending CDP download events."""
+    CDP_POOL.pump_events()
+    items = DOWNLOAD_TRACKER.list_downloads()
+    return {
+        "ok": True,
+        "tier": "tier1_browser",
+        "download_dir": DOWNLOAD_TRACKER.get_download_dir(),
+        "count": len(items),
+        "items": items,
+    }
+
+
+def download_status(guid: str | None = None) -> dict[str, Any]:
+    """Return status for a single download guid or a summary across all tracked downloads."""
+    CDP_POOL.pump_events()
+    if guid is not None and str(guid).strip():
+        key = str(guid).strip()
+        rec = DOWNLOAD_TRACKER.get(key)
+        if rec is None:
+            return {
+                "ok": False,
+                "code": "DOWNLOAD_NOT_FOUND",
+                "tier": "tier1_browser",
+                "guid": key,
+                "error": f"No tracked download with guid '{key}'.",
+            }
+        return {"ok": True, "tier": "tier1_browser", **rec}
+    return {"ok": True, "tier": "tier1_browser", **DOWNLOAD_TRACKER.summary()}
+
+
+def download_progress(guid: str | None = None) -> dict[str, Any]:
+    """Return a lightweight progress percentage snapshot for one or all downloads."""
+    CDP_POOL.pump_events()
+    return DOWNLOAD_TRACKER.progress(guid=guid)
+
+
+def create_browser_context(
+    *,
+    dispose_on_detach: bool = False,
+    proxy_server: str | None = None,
+    url: str | None = None,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """Create an isolated CDP browser context via Target.createBrowserContext."""
+    t0 = time.perf_counter()
+    proxy = str(proxy_server).strip() if proxy_server else None
+    target_url = str(url).strip() if url else None
+    if target_url and "://" not in target_url and not target_url.startswith(
+        ("about:", "data:", "chrome:", "edge:", "file:")
+    ):
+        target_url = f"https://{target_url}"
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        params: dict[str, Any] = {"disposeOnDetach": bool(dispose_on_detach)}
+        if proxy:
+            params["proxyServer"] = proxy
+        res = cdp.call("Target.createBrowserContext", params)
+        ctx_id = str(res.get("browserContextId") or "").strip()
+        if not ctx_id:
+            return {
+                "ok": False,
+                "code": "CONTEXT_CREATE_FAILED",
+                "tier": "tier1_browser",
+                "error": "CDP did not return a browserContextId.",
+            }
+
+        CONTEXT_TRACKER.add(
+            ctx_id,
+            dispose_on_detach=bool(dispose_on_detach),
+            proxy_server=proxy,
+        )
+        out: dict[str, Any] = {
+            "ok": True,
+            "tier": "tier1_browser",
+            "context_id": ctx_id,
+            "browser_context_id": ctx_id,
+            "dispose_on_detach": bool(dispose_on_detach),
+            "proxy_server": proxy,
+        }
+        if target_url:
+            try:
+                t_res = cdp.call(
+                    "Target.createTarget",
+                    {"url": target_url, "browserContextId": ctx_id},
+                )
+            except RuntimeError as exc:
+                return {
+                    "ok": False,
+                    "code": "NEW_TAB_FAILED",
+                    "tier": "tier1_browser",
+                    "context_id": ctx_id,
+                    "browser_context_id": ctx_id,
+                    "error": str(exc),
+                }
+            new_tid = str(t_res.get("targetId") or "").strip() or None
+            if new_tid:
+                CONTEXT_TRACKER.attach_target(ctx_id, new_tid)
+            out["target_id"] = new_tid
+            out["url"] = target_url
+        out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        return out
+
+    return _run_cdp(_op, cdp_port=cdp_port, cdp_url=cdp_url, timeout=4.0)
+
+
+def list_browser_contexts(
+    *,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """List active CDP browser contexts and reconcile locally tracked context metadata."""
+    t0 = time.perf_counter()
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        res = cdp.call("Target.getBrowserContexts")
+        raw_ids = [str(cid) for cid in (res.get("browserContextIds") or []) if str(cid).strip()]
+        tracked_ids = CONTEXT_TRACKER.reconcile(raw_ids)
+        contexts: list[dict[str, Any]] = []
+        for cid in raw_ids:
+            meta = CONTEXT_TRACKER.get(cid)
+            if meta is not None:
+                contexts.append({**meta, "tracked": True})
+            else:
+                contexts.append(
+                    {
+                        "context_id": cid,
+                        "tracked": False,
+                        "dispose_on_detach": None,
+                        "proxy_server": None,
+                        "created_at": None,
+                        "target_ids": [],
+                    }
+                )
+        return {
+            "ok": True,
+            "tier": "tier1_browser",
+            "count": len(contexts),
+            "tracked_count": len(tracked_ids),
+            "context_ids": raw_ids,
+            "contexts": contexts,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return _run_cdp(_op, cdp_port=cdp_port, cdp_url=cdp_url, timeout=4.0)
+
+
+def close_browser_context(
+    context_id: str,
+    *,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """Dispose an isolated CDP browser context and evict any tracked targets inside it."""
+    global _ACTIVE_TARGET_ID, _ACTIVE_TARGET_WS, _ACTIVE_ENDPOINT_META
+    t0 = time.perf_counter()
+    cid = str(context_id or "").strip()
+    if not cid:
+        return {
+            "ok": False,
+            "code": "MISSING_CONTEXT_ID",
+            "tier": "tier1_browser",
+            "error": "Provide a browser context_id to close.",
+        }
+
+    tracked_targets = CONTEXT_TRACKER.target_ids(cid)
+    exclude_ws: str | None = None
+    if tracked_targets:
+        with CDP_POOL._lock:
+            for tid in tracked_targets:
+                ws_candidate = CDP_POOL._target_to_ws.get(tid)
+                if ws_candidate:
+                    exclude_ws = ws_candidate
+                    break
+    preferred_ws = CDP_POOL.any_open_ws(exclude_ws=exclude_ws) if exclude_ws else None
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        cdp.call("Target.disposeBrowserContext", {"browserContextId": cid})
+        return {"ok": True}
+
+    res = _run_cdp(
+        _op,
+        cdp_port=cdp_port,
+        cdp_url=cdp_url,
+        preferred_ws_url=preferred_ws,
+        timeout=4.0,
+    )
+    if not res.get("ok"):
+        return res
+
+    removed = CONTEXT_TRACKER.remove(cid)
+    closed_targets = list(removed.get("target_ids") or []) if removed else list(tracked_targets)
+    for tid in closed_targets:
+        ws_url: str | None = None
+        with CDP_POOL._lock:
+            ws_url = CDP_POOL._target_to_ws.get(tid)
+        CDP_POOL.evict(ws_url=ws_url, target_id=tid)
+        DOM_REF_CACHE.invalidate_target(tid)
+        _drop_nav_generation(tid, ws_url)
+        with _ACTIVE_LOCK:
+            if _ACTIVE_TARGET_ID == tid:
+                _ACTIVE_TARGET_ID = None
+                _ACTIVE_TARGET_WS = None
+                _ACTIVE_ENDPOINT_META = None
+
+    return {
+        "ok": True,
+        "tier": "tier1_browser",
+        "context_id": cid,
+        "was_tracked": removed is not None,
+        "closed_target_ids": closed_targets,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def _classify_clipboard_error(err_name: str, err_msg: str) -> str:
+    low_name = str(err_name or "").lower()
+    low_msg = str(err_msg or "").lower()
+    if (
+        low_name in ("notallowederror", "securityerror")
+        or "permission" in low_msg
+        or "denied" in low_msg
+        or "not allowed" in low_msg
+    ):
+        return "CLIPBOARD_PERMISSION_DENIED"
+    return "CLIPBOARD_ERROR"
+
+
+def cdp_clipboard_get(
+    *,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """Read browser clipboard text via CDP Runtime.evaluate navigator.clipboard.readText()."""
+    t0 = time.perf_counter()
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        gate = check_page_gate(cdp)
+        if gate:
+            return gate
+
+        js = """(async () => {
+            if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+                return {ok: false, code: 'CLIPBOARD_UNAVAILABLE', error: 'Clipboard API unavailable on this origin.'};
+            }
+            try {
+                const text = await navigator.clipboard.readText();
+                return {ok: true, text: String(text ?? '')};
+            } catch (err) {
+                const name = (err && err.name) ? String(err.name) : '';
+                const msg = (err && err.message) ? String(err.message) : String(err);
+                return {ok: false, error_name: name, error: msg};
+            }
+        })()"""
+        try:
+            res = cdp.eval_js(js, await_promise=True, timeout=4.0)
+        except RuntimeError as exc:
+            msg = str(exc)
+            return {
+                "ok": False,
+                "code": _classify_clipboard_error("", msg),
+                "tier": "tier1_browser",
+                "error": msg,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        if isinstance(res, str):
+            return {
+                "ok": True,
+                "tier": "tier1_browser",
+                "text": res,
+                "length": len(res),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if isinstance(res, dict) and res.get("ok"):
+            text_val = str(res.get("text") or "")
+            return {
+                "ok": True,
+                "tier": "tier1_browser",
+                "text": text_val,
+                "length": len(text_val),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if isinstance(res, dict) and res.get("ok") is False:
+            err_msg = str(res.get("error") or "Clipboard read denied.")
+            err_code = str(res.get("code") or _classify_clipboard_error(str(res.get("error_name") or ""), err_msg))
+            return {
+                "ok": False,
+                "code": err_code,
+                "tier": "tier1_browser",
+                "error": err_msg,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        return {
+            "ok": False,
+            "code": "CLIPBOARD_ERROR",
+            "tier": "tier1_browser",
+            "error": "Unexpected response from navigator.clipboard.readText().",
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return _run_cdp(_op, cdp_port=cdp_port, cdp_url=cdp_url, timeout=4.0)
+
+
+def cdp_clipboard_set(
+    text: str,
+    *,
+    cdp_port: int | None = None,
+    cdp_url: str | None = None,
+) -> dict[str, Any]:
+    """Write browser clipboard text via CDP after best-effort Browser.grantPermissions (strict semantics)."""
+    t0 = time.perf_counter()
+    payload_text = str(text if text is not None else "")
+
+    def _op(cdp: CDPClient, _tid: str | None, _ws: str) -> dict[str, Any]:
+        gate = check_page_gate(cdp)
+        if gate:
+            return gate
+
+        origin = ""
+        permission_granted = False
+        try:
+            raw_origin = cdp.eval_js("location.origin", await_promise=False, timeout=2.0)
+            if isinstance(raw_origin, str):
+                origin = raw_origin.strip()
+        except Exception:
+            origin = ""
+
+        if origin.startswith(("http://", "https://")):
+            try:
+                cdp.call(
+                    "Browser.grantPermissions",
+                    {
+                        "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"],
+                        "origin": origin,
+                    },
+                )
+                permission_granted = True
+            except Exception:
+                permission_granted = False
+
+        js = f"""(async () => {{
+            if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {{
+                return {{ok: false, code: 'CLIPBOARD_UNAVAILABLE', error: 'Clipboard API unavailable on this origin.'}};
+            }}
+            try {{
+                await navigator.clipboard.writeText({json.dumps(payload_text)});
+                return {{ok: true}};
+            }} catch (err) {{
+                const name = (err && err.name) ? String(err.name) : '';
+                const msg = (err && err.message) ? String(err.message) : String(err);
+                return {{ok: false, error_name: name, error: msg}};
+            }}
+        }})()"""
+        try:
+            res = cdp.eval_js(js, await_promise=True, timeout=4.0)
+        except RuntimeError as exc:
+            msg = str(exc)
+            return {
+                "ok": False,
+                "code": _classify_clipboard_error("", msg),
+                "tier": "tier1_browser",
+                "permission_granted": permission_granted,
+                "origin": origin or None,
+                "error": msg,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        if isinstance(res, dict) and res.get("ok"):
+            return {
+                "ok": True,
+                "tier": "tier1_browser",
+                "length": len(payload_text),
+                "permission_granted": permission_granted,
+                "origin": origin or None,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if isinstance(res, dict) and res.get("ok") is False:
+            err_msg = str(res.get("error") or "Clipboard write denied.")
+            err_code = str(res.get("code") or _classify_clipboard_error(str(res.get("error_name") or ""), err_msg))
+            return {
+                "ok": False,
+                "code": err_code,
+                "tier": "tier1_browser",
+                "permission_granted": permission_granted,
+                "origin": origin or None,
+                "error": err_msg,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        return {
+            "ok": False,
+            "code": "CLIPBOARD_ERROR",
+            "tier": "tier1_browser",
+            "permission_granted": permission_granted,
+            "origin": origin or None,
+            "error": "Unexpected response from navigator.clipboard.writeText().",
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    return _run_cdp(_op, cdp_port=cdp_port, cdp_url=cdp_url, timeout=4.0)
+

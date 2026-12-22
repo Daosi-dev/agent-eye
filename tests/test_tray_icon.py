@@ -12,7 +12,15 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 import pytest
 
-from scripts import tray_icon
+try:
+    from scripts import tray_icon
+except (AttributeError, ImportError):
+    tray_icon = None  # type: ignore[assignment]
+
+_needs_tray_win32 = pytest.mark.skipif(
+    tray_icon is None,
+    reason="tray_icon requires Windows ctypes.WINFUNCTYPE",
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MEDIA_DIR = REPO_ROOT / "media"
@@ -84,11 +92,13 @@ def test_social_preview_png_dimensions() -> None:
 # ---------------------------------------------------------------------------
 # 2. Win32 Struct Layout, State Persistence & Formatters
 # ---------------------------------------------------------------------------
+@_needs_tray_win32
 def test_notifyicondataw_x64_size() -> None:
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         assert ctypes.sizeof(tray_icon.NOTIFYICONDATAW) == 976
 
 
+@_needs_tray_win32
 def test_tray_state_file_read_write_and_integrity_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
 
@@ -110,6 +120,7 @@ def test_tray_state_file_read_write_and_integrity_isolation(tmp_path: Path, monk
     assert p_high.exists()
 
 
+@_needs_tray_win32
 def test_tooltip_and_status_header_formatting() -> None:
     online = {"online": True, "integrity": "medium", "port": 54321}
     assert tray_icon.format_tooltip(online) == "Agent-Eye (Warm Daemon: Online · Medium · Port 54321)"
@@ -128,6 +139,7 @@ def test_tooltip_and_status_header_formatting() -> None:
     assert len(tray_icon.format_tooltip(long_status)) <= 127
 
 
+@_needs_tray_win32
 def test_doctor_notification_formatting() -> None:
     healthy = {
         "ok": True,
@@ -169,6 +181,7 @@ def test_doctor_notification_formatting() -> None:
     assert "Socket refused" in err_body
 
 
+@_needs_tray_win32
 def test_build_menu_spec_structure() -> None:
     status = {"online": True, "integrity": "medium", "port": 51234}
     spec = tray_icon.build_menu_spec(status, hud_running=True)
@@ -196,6 +209,7 @@ def test_build_menu_spec_structure() -> None:
 # ---------------------------------------------------------------------------
 # 3. Lifecycle API (tray_status, tray_start, tray_stop, CLI main)
 # ---------------------------------------------------------------------------
+@_needs_tray_win32
 def test_tray_status_stale_and_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
 
@@ -227,6 +241,7 @@ def test_tray_status_stale_and_live(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert st2["daemon_port"] == 55123
 
 
+@_needs_tray_win32
 def test_tray_start_already_running_and_fresh_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
 
@@ -269,6 +284,7 @@ def test_tray_start_already_running_and_fresh_spawn(tmp_path: Path, monkeypatch:
         assert cmd[-3:] == ["-m", "scripts.tray_icon", "run"]
 
 
+@_needs_tray_win32
 def test_tray_stop_wm_close_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGY_CONTROL_HOME", str(tmp_path))
 
@@ -317,6 +333,7 @@ def test_tray_stop_wm_close_and_fallback(tmp_path: Path, monkeypatch: pytest.Mon
         mock_term.assert_called_once_with(6200)
 
 
+@_needs_tray_win32
 def test_tray_worker_actions_enqueue_notifications() -> None:
     app = tray_icon.AgentEyeTrayApp()
     enqueued: list[tuple[str, object]] = []
@@ -363,6 +380,7 @@ def test_tray_worker_actions_enqueue_notifications() -> None:
         assert "stopped" in enqueued[-1][1][1].lower()  # type: ignore[index]
 
 
+@_needs_tray_win32
 def test_cli_main_json_outputs(capsys: pytest.CaptureFixture[str]) -> None:
     with patch.object(
         tray_icon,

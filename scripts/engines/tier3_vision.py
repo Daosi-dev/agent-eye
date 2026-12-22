@@ -2,32 +2,59 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
 
-import mss
-from mss.exception import ScreenShotError
-import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
+try:
+    import mss
+    from mss.exception import ScreenShotError
+except ImportError:
+    mss = None  # type: ignore[assignment]
+    ScreenShotError = RuntimeError  # type: ignore[misc,assignment]
+
+try:
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+except ImportError:
+    np = None  # type: ignore[assignment]
+    sliding_window_view = None  # type: ignore[assignment]
+
 from PIL import Image
 
-from scripts.display_mapper import (
-    get_monitor,
-    list_monitors,
-    norm_to_physical,
-    physical_to_norm,
-    render_outer_ruler_grid,
-    render_zoom_crop,
-)
-from scripts.engines.tier4_lowlevel import (
-    ensure_window_focus,
-    mouse_button_event,
-    move_mouse_abs,
-    send_mouse_click,
-)
+try:
+    from scripts.display_mapper import (
+        get_monitor,
+        list_monitors,
+        norm_to_physical,
+        physical_to_norm,
+        render_outer_ruler_grid,
+        render_zoom_crop,
+    )
+except ImportError:
+    get_monitor = None  # type: ignore[assignment]
+    list_monitors = None  # type: ignore[assignment]
+    norm_to_physical = None  # type: ignore[assignment]
+    physical_to_norm = None  # type: ignore[assignment]
+    render_outer_ruler_grid = None  # type: ignore[assignment]
+    render_zoom_crop = None  # type: ignore[assignment]
+
+try:
+    from scripts.engines.tier4_lowlevel import (
+        ensure_window_focus,
+        mouse_button_event,
+        move_mouse_abs,
+        send_mouse_click,
+    )
+except ImportError:
+    ensure_window_focus = None  # type: ignore[assignment]
+    mouse_button_event = None  # type: ignore[assignment]
+    move_mouse_abs = None  # type: ignore[assignment]
+    send_mouse_click = None  # type: ignore[assignment]
+
 from scripts.human_kinematics import (
     HumanYieldInterrupt,
     check_user_interrupt,
@@ -35,6 +62,7 @@ from scripts.human_kinematics import (
     generate_drag_path,
     generate_move_path,
 )
+from scripts import win32_core
 from scripts.win32_core import (
     check_uipi_access,
     find_windows,
@@ -115,12 +143,27 @@ def _desktop_capture_error_payload(exc: DesktopCaptureUnavailableError) -> dict[
 
 def _get_mss() -> Any:
     """Each thread owns its own MSS instance because Windows GDI DCs are thread-bound."""
+    if mss is None:
+        raise DesktopCaptureUnavailableError("mss package is unavailable.", get_desktop_environment())
     sct = getattr(_THREAD_LOCAL, "sct", None)
     if sct is None:
         mss_cls = getattr(mss, "MSS", mss.mss)
         sct = mss_cls()
         _THREAD_LOCAL.sct = sct
     return sct
+
+
+def compute_screen_hash(pil_img: Image.Image) -> str:
+    """Fast (<1ms) downsampled SHA-256 fingerprint of captured image for StateGuard staleness checks."""
+    w, h = pil_img.size
+    resample = getattr(getattr(Image, "Resampling", Image), "NEAREST", 0)
+    thumb = pil_img.resize((32, 18), resample)
+    if thumb.mode != "RGB":
+        thumb = thumb.convert("RGB")
+    hasher = hashlib.sha256()
+    hasher.update(f"{w}x{h}|".encode("ascii"))
+    hasher.update(thumb.tobytes())
+    return hasher.hexdigest()[:24]
 
 
 def capture_region_pil(left: int, top: int, width: int, height: int) -> Image.Image:
@@ -145,6 +188,7 @@ def snapshot(
     grid: bool = True,
     out_path: str | None = None,
     save_raw: bool = False,
+    include_cursor: bool = False,
 ) -> dict[str, Any]:
     """Capture screen (or matched window) and optionally render Outer-Ruler 1000x1000 frame."""
     t0 = time.perf_counter()
@@ -183,6 +227,18 @@ def snapshot(
     except DesktopCaptureUnavailableError as exc:
         return _desktop_capture_error_payload(exc)
 
+    # Hash raw pixels BEFORE cursor overlay so cursor movement alone doesn't trigger stale warnings.
+    screen_hash = compute_screen_hash(pil_img)
+
+    cursor_meta: dict[str, Any] | None = None
+    render_img = pil_img
+    if include_cursor:
+        render_img, cursor_meta = win32_core.compose_cursor_on_image(
+            pil_img,
+            origin_x=capture_bounds["left"],
+            origin_y=capture_bounds["top"],
+        )
+
     snap_dir = get_state_dir() / "snapshots"
     snap_dir.mkdir(parents=True, exist_ok=True)
     snap_id = _next_snap_id()
@@ -190,30 +246,34 @@ def snapshot(
     raw_path: Path | None = None
     if save_raw:
         raw_path = snap_dir / f"snap_{snap_id}_raw.png"
-        pil_img.save(raw_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
+        render_img.save(raw_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
 
-    final_img = render_outer_ruler_grid(pil_img) if grid else pil_img
+    final_img = render_outer_ruler_grid(render_img) if grid else render_img
     grid_path = Path(out_path) if out_path else (snap_dir / f"snap_{snap_id}_grid.png")
     grid_path.parent.mkdir(parents=True, exist_ok=True)
     final_img.save(grid_path, format="PNG", compress_level=PNG_FAST_COMPRESS_LEVEL)
 
     _prune_snapshots(snap_dir, keep=MAX_SAVED_SNAPSHOTS)
 
-    return {
+    payload: dict[str, Any] = {
         "ok": True,
         "tier": "tier3_vision",
         "image_path": str(grid_path),
         "raw_image_path": str(raw_path) if raw_path is not None else None,
-        "raw_size": [pil_img.width, pil_img.height],
+        "raw_size": [render_img.width, render_img.height],
         "output_size": [final_img.width, final_img.height],
         "grid_enabled": grid,
         "ruler_margin_px": 28 if grid else 0,
+        "screen_hash": screen_hash,
         "capture_bounds": capture_bounds,
         "monitor": mon,
         "monitors": mons,
         "window": target_win,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
+    if include_cursor and cursor_meta is not None:
+        payload["cursor"] = cursor_meta
+    return payload
 
 
 def _grab_gray_patch(cx: int, cy: int, size: int) -> np.ndarray:

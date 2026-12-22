@@ -347,13 +347,17 @@ def test_install_bat_wrapper_structure_and_dry_run(tmp_path: Path) -> None:
     """Verify install.bat exists, has CRLF endings, references install.ps1, and runs -DryRun cleanly."""
     assert INSTALL_BAT.is_file(), "install.bat is missing"
     raw = INSTALL_BAT.read_bytes()
-    assert b"\r\n" in raw, "install.bat should use Windows CRLF line endings"
+    if sys.platform == "win32":
+        assert b"\r\n" in raw, "install.bat should use Windows CRLF line endings"
     text = raw.decode("ascii")
     assert "install.ps1" in text
     assert "-NoProfile" in text
     assert "-ExecutionPolicy Bypass" in text
     assert "%*" in text
     assert "pause" in text.lower()
+
+    if not shutil.which("cmd.exe"):
+        pytest.skip("cmd.exe is not available on this platform.")
 
     env = _isolated_env(tmp_path, extra={"AGY_NO_PAUSE": "1"})
     res = subprocess.run(

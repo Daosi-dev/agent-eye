@@ -5,24 +5,39 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import ctypes
+import hashlib
+import math
+import re
 import threading
 import time
 from typing import Any, Callable
 
-import comtypes
-import comtypes.client
+try:
+    import comtypes
+    import comtypes.client
+except ImportError:
+    comtypes = None  # type: ignore[assignment]
 
-from scripts import display_mapper
+try:
+    from scripts import display_mapper
+except ImportError:
+    display_mapper = None  # type: ignore[assignment]
+
 from scripts.win32_core import (
     BM_CLICK,
+    DWORD,
     POINT,
     WNDENUMPROC,
     WM_GETTEXT,
     WM_GETTEXTLENGTH,
     WM_SETTEXT,
+    _format_runtime_id,
+    _hash_process_generation,
     check_uipi_access,
     find_windows,
     get_foreground_window,
+    get_process_creation_time,
+    get_process_generation,
     get_window_info,
     user32,
 )
@@ -36,6 +51,9 @@ DEFAULT_UIA_CONNECTION_TIMEOUT_MS = 500
 # Pattern & Property IDs from UIAutomationClient
 UIA_INVOKE_PATTERN_ID = 10000
 UIA_VALUE_PATTERN_ID = 10002
+UIA_RANGE_VALUE_PATTERN_ID = 10003
+UIA_SCROLL_PATTERN_ID = 10004
+UIA_EXPAND_COLLAPSE_PATTERN_ID = 10005
 UIA_SELECTION_ITEM_PATTERN_ID = 10010
 UIA_TOGGLE_PATTERN_ID = 10015
 
@@ -47,11 +65,42 @@ UIA_IS_KEYBOARD_FOCUSABLE_PROPERTY_ID = 30009
 UIA_IS_ENABLED_PROPERTY_ID = 30010
 UIA_AUTOMATION_ID_PROPERTY_ID = 30011
 UIA_IS_OFFSCREEN_PROPERTY_ID = 30022
+UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY_ID = 30028
+UIA_IS_INVOKE_PATTERN_AVAILABLE_PROPERTY_ID = 30031
+UIA_IS_RANGE_VALUE_PATTERN_AVAILABLE_PROPERTY_ID = 30033
+UIA_IS_SCROLL_PATTERN_AVAILABLE_PROPERTY_ID = 30034
+UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY_ID = 30036
+UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY_ID = 30041
+UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID = 30043
 UIA_VALUE_VALUE_PROPERTY_ID = 30045
+UIA_VALUE_IS_READONLY_PROPERTY_ID = 30046
+UIA_RANGE_VALUE_IS_READONLY_PROPERTY_ID = 30051
 
 PROPERTY_CONDITION_FLAGS_NONE = 0
 PROPERTY_CONDITION_FLAGS_IGNORE_CASE = 1
 PROPERTY_CONDITION_FLAGS_MATCH_SUBSTRING = 2
+
+# ScrollAmount enum values (UIAutomationClient)
+SCROLL_AMOUNT_LARGE_DECREMENT = 0
+SCROLL_AMOUNT_SMALL_DECREMENT = 1
+SCROLL_AMOUNT_NO_AMOUNT = 2
+SCROLL_AMOUNT_LARGE_INCREMENT = 3
+SCROLL_AMOUNT_SMALL_INCREMENT = 4
+
+TOGGLE_STATE_NAMES: dict[int, str] = {
+    0: "off",
+    1: "on",
+    2: "indeterminate",
+}
+
+EXPAND_COLLAPSE_STATE_NAMES: dict[int, str] = {
+    0: "collapsed",
+    1: "expanded",
+    2: "partially_expanded",
+    3: "leaf",
+}
+
+_REF_TOKEN_RE = re.compile(r"^e\d+$", re.IGNORECASE)
 
 _CACHE_PROPERTY_IDS: tuple[int, ...] = (
     UIA_RUNTIME_ID_PROPERTY_ID,
@@ -62,8 +111,40 @@ _CACHE_PROPERTY_IDS: tuple[int, ...] = (
     UIA_IS_ENABLED_PROPERTY_ID,
     UIA_AUTOMATION_ID_PROPERTY_ID,
     UIA_IS_OFFSCREEN_PROPERTY_ID,
+    UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_INVOKE_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_RANGE_VALUE_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_SCROLL_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY_ID,
+    UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID,
     UIA_VALUE_VALUE_PROPERTY_ID,
+    UIA_VALUE_IS_READONLY_PROPERTY_ID,
+    UIA_RANGE_VALUE_IS_READONLY_PROPERTY_ID,
 )
+
+
+def serialize_toggle_state(state: Any) -> str:
+    """Serialize UIA ToggleState enum integer to canonical string label."""
+    try:
+        return TOGGLE_STATE_NAMES.get(int(state), "unknown")
+    except Exception:
+        return "unknown"
+
+
+def serialize_expand_collapse_state(state: Any) -> str:
+    """Serialize UIA ExpandCollapseState enum integer to canonical string label."""
+    try:
+        return EXPAND_COLLAPSE_STATE_NAMES.get(int(state), "unknown")
+    except Exception:
+        return "unknown"
+
+
+def _runtime_id_digest(rid: tuple[int, ...] | list[int] | str | None) -> str:
+    rid_str = _format_runtime_id(rid)
+    if not rid_str:
+        return ""
+    return hashlib.sha256(rid_str.encode("utf-8")).hexdigest()[:16]
 
 INTERACTIVE_CONTROL_TYPES: dict[int, str] = {
     50000: "Button",
@@ -279,6 +360,8 @@ def resolve_uia_ref(ref: str) -> dict[str, Any] | None:
 
 def _get_uia_module() -> Any:
     global _UIA_MOD_CACHE
+    if comtypes is None:
+        raise RuntimeError("comtypes is unavailable (Windows UIAutomation required).")
     if _UIA_MOD_CACHE is not None:
         return _UIA_MOD_CACHE
     with _UIA_GEN_LOCK:
@@ -581,6 +664,87 @@ def _read_cached_runtime_id(el: Any) -> tuple[int, ...] | None:
             rid = None
         if isinstance(rid, (tuple, list)) and rid:
             return tuple(int(x) for x in rid)
+    except Exception:
+        pass
+    return None
+
+
+def _read_cached_bool_prop_id(el: Any, prop_id: int) -> bool | None:
+    """Read a cached UIA BOOL property without extra COM RPCs; ignores COM NotSupportedValue objects."""
+    try:
+        if hasattr(el, "GetCachedPropertyValueEx"):
+            val = el.GetCachedPropertyValueEx(prop_id, True)
+        elif hasattr(el, "GetCachedPropertyValue"):
+            val = el.GetCachedPropertyValue(prop_id)
+        else:
+            return None
+        if isinstance(val, (bool, int)):
+            return bool(val)
+    except Exception:
+        pass
+    return None
+
+
+def _read_cached_patterns(el: Any, is_enabled: bool) -> list[str]:
+    """Derive mutation-authorized operation labels purely from cached UIA pattern availability."""
+    patterns: list[str] = []
+    if _read_cached_bool_prop_id(el, UIA_IS_INVOKE_PATTERN_AVAILABLE_PROPERTY_ID):
+        patterns.append("invoke")
+    if _read_cached_bool_prop_id(el, UIA_IS_TOGGLE_PATTERN_AVAILABLE_PROPERTY_ID):
+        patterns.append("toggle")
+    if _read_cached_bool_prop_id(el, UIA_IS_SELECTION_ITEM_PATTERN_AVAILABLE_PROPERTY_ID):
+        patterns.append("select")
+    if _read_cached_bool_prop_id(el, UIA_IS_EXPAND_COLLAPSE_PATTERN_AVAILABLE_PROPERTY_ID):
+        patterns.extend(("expand", "collapse"))
+    if _read_cached_bool_prop_id(el, UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID):
+        if _read_cached_bool_prop_id(el, UIA_VALUE_IS_READONLY_PROPERTY_ID) is not True:
+            patterns.append("set_text")
+    if _read_cached_bool_prop_id(el, UIA_IS_RANGE_VALUE_PATTERN_AVAILABLE_PROPERTY_ID):
+        if _read_cached_bool_prop_id(el, UIA_RANGE_VALUE_IS_READONLY_PROPERTY_ID) is not True:
+            patterns.extend(("set_value", "increment", "decrement"))
+    if _read_cached_bool_prop_id(el, UIA_IS_SCROLL_PATTERN_AVAILABLE_PROPERTY_ID):
+        patterns.extend(("scroll_up", "scroll_down", "scroll_left", "scroll_right"))
+    focusable = _read_cached_bool_prop(el, "CachedIsKeyboardFocusable", False)
+    if is_enabled and focusable:
+        patterns.append("focus")
+    return patterns
+
+
+def _read_live_runtime_id(el: Any) -> tuple[int, ...] | None:
+    if el is None:
+        return None
+    try:
+        rid: Any = None
+        if hasattr(el, "GetRuntimeId"):
+            rid = el.GetRuntimeId()
+        elif hasattr(el, "GetCurrentPropertyValue"):
+            rid = el.GetCurrentPropertyValue(UIA_RUNTIME_ID_PROPERTY_ID)
+        if isinstance(rid, (tuple, list)) and rid:
+            return tuple(int(x) for x in rid)
+    except Exception:
+        pass
+    return None
+
+
+def _read_live_bool_prop(el: Any, prop_id: int, attr_name: str) -> bool | None:
+    if el is None:
+        return None
+    try:
+        if hasattr(el, attr_name):
+            val = getattr(el, attr_name)
+            if isinstance(val, (bool, int)):
+                return bool(val)
+    except Exception:
+        pass
+    try:
+        if hasattr(el, "GetCurrentPropertyValueEx"):
+            val = el.GetCurrentPropertyValueEx(prop_id, True)
+            if isinstance(val, (bool, int)):
+                return bool(val)
+        elif hasattr(el, "GetCurrentPropertyValue"):
+            val = el.GetCurrentPropertyValue(prop_id)
+            if isinstance(val, (bool, int)):
+                return bool(val)
     except Exception:
         pass
     return None
@@ -1201,6 +1365,560 @@ def type_uia(
     return _run_with_deadline(_type_uia_sync, target_hwnd, text, timeout_ms=timeout_ms)
 
 
+_SUPPORTED_PATTERN_OPS: frozenset[str] = frozenset(
+    {
+        "invoke",
+        "press",
+        "toggle",
+        "select",
+        "expand",
+        "collapse",
+        "set_text",
+        "set_value",
+        "increment",
+        "decrement",
+        "scroll_up",
+        "scroll_down",
+        "scroll_left",
+        "scroll_right",
+        "focus",
+    }
+)
+
+
+def _query_pattern(el: Any, pat_id: int, mod: Any, iface_name: str) -> Any | None:
+    unk = el.GetCurrentPattern(pat_id)
+    if not unk:
+        return None
+    iface = getattr(mod, iface_name, None) if mod is not None else None
+    if iface is not None and hasattr(unk, "QueryInterface"):
+        return unk.QueryInterface(iface)
+    return unk
+
+
+def _parse_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _verify_ref_identity(
+    entry: dict[str, Any],
+    live_el: Any | None,
+    *,
+    requested_hwnd: int | None = None,
+    expected_process_generation: str | None = None,
+    expected_runtime_id: str | tuple[int, ...] | list[int] | None = None,
+) -> dict[str, Any] | None:
+    ref = str(entry.get("ref", ""))
+    entry_hwnd = int(entry.get("hwnd") or 0)
+    if requested_hwnd and entry_hwnd and int(requested_hwnd) != entry_hwnd:
+        return {
+            "ok": False,
+            "code": "STALE_STATE",
+            "ref": ref,
+            "error": f"Cached ref '{ref}' hwnd {entry_hwnd} does not match target hwnd {int(requested_hwnd)}.",
+        }
+
+    cached_rid = entry.get("runtime_id")
+    cached_rid_digest = str(entry.get("runtime_id_digest") or _runtime_id_digest(cached_rid))
+    if expected_runtime_id is not None:
+        exp_str = _format_runtime_id(expected_runtime_id)
+        if exp_str and cached_rid is not None and exp_str != _format_runtime_id(cached_rid) and exp_str != cached_rid_digest:
+            return {
+                "ok": False,
+                "code": "STALE_STATE",
+                "ref": ref,
+                "error": f"Cached ref '{ref}' runtime_id does not match expected runtime_id.",
+            }
+
+    cached_gen = str(entry.get("process_generation") or "")
+    if expected_process_generation and cached_gen and str(expected_process_generation) != cached_gen:
+        return {
+            "ok": False,
+            "code": "PROCESS_GENERATION_MISMATCH",
+            "ref": ref,
+            "expected_process_generation": str(expected_process_generation),
+            "cached_process_generation": cached_gen,
+            "error": f"Cached ref '{ref}' process generation mismatch.",
+        }
+
+    live_rid = _read_live_runtime_id(live_el) if (live_el is not None and cached_rid is not None) else None
+    if live_rid is not None and cached_rid is not None and tuple(live_rid) != tuple(cached_rid):
+        return {
+            "ok": False,
+            "code": "STALE_STATE",
+            "ref": ref,
+            "error": f"Cached ref '{ref}' runtime_id changed since snapshot.",
+        }
+
+    target_gen = str(expected_process_generation or cached_gen)
+    if target_gen and entry_hwnd:
+        rid_for_hash = _format_runtime_id(live_rid if live_rid is not None else cached_rid)
+        pid_hint = None if user32 is not None else entry.get("pid")
+        live_gen = get_process_generation(entry_hwnd, pid=pid_hint, runtime_id=rid_for_hash)
+        if live_gen and live_gen != target_gen:
+            return {
+                "ok": False,
+                "code": "PROCESS_GENERATION_MISMATCH",
+                "ref": ref,
+                "expected_process_generation": target_gen,
+                "live_process_generation": live_gen,
+                "error": f"Window or process generation changed for ref '{ref}'.",
+            }
+    return None
+
+
+def _execute_pattern_on_element(
+    el: Any,
+    mod: Any,
+    operation: str,
+    *,
+    value: Any = None,
+    invoke_guard: _InvokeGuard | None = None,
+) -> dict[str, Any]:
+    """Execute one pattern-authorized mutation directly on el (ControlType is never consulted)."""
+    op = str(operation or "").strip().lower()
+    if op not in _SUPPORTED_PATTERN_OPS:
+        return {
+            "ok": False,
+            "code": "INVALID_ACTION",
+            "operation": op,
+            "error": f"Unsupported UIA pattern operation '{operation}'.",
+        }
+    if invoke_guard is not None and invoke_guard.cancelled:
+        return {
+            "ok": False,
+            "code": "UIA_TIMEOUT",
+            "tier": "tier2_uia",
+            "invoke_in_flight": False,
+            "error": f"UIA '{op}' cancelled after timeout before execution.",
+        }
+
+    def _begin() -> bool:
+        return invoke_guard is None or invoke_guard.try_start_invoke()
+
+    def _rollback() -> None:
+        if invoke_guard is not None:
+            invoke_guard.clear_invoke_on_error()
+
+    if op in ("invoke", "press"):
+        try:
+            pat = _query_pattern(el, UIA_INVOKE_PATTERN_ID, mod, "IUIAutomationInvokePattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_PATTERN_UNSUPPORTED", "operation": op, "error": "InvokePattern unavailable."}
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before Invoke."}
+            pat.Invoke()
+            return {"ok": True, "tier": "tier2_uia", "background": True, "pattern": "Invoke", "operation": op}
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op == "toggle":
+        try:
+            pat = _query_pattern(el, UIA_TOGGLE_PATTERN_ID, mod, "IUIAutomationTogglePattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_PATTERN_UNSUPPORTED", "operation": op, "error": "TogglePattern unavailable."}
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before Toggle."}
+            pat.Toggle()
+            state = serialize_toggle_state(getattr(pat, "CurrentToggleState", None))
+            return {
+                "ok": True,
+                "tier": "tier2_uia",
+                "background": True,
+                "pattern": "Toggle",
+                "operation": op,
+                "toggle_state": state,
+            }
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op == "select":
+        try:
+            pat = _query_pattern(el, UIA_SELECTION_ITEM_PATTERN_ID, mod, "IUIAutomationSelectionItemPattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_PATTERN_UNSUPPORTED", "operation": op, "error": "SelectionItemPattern unavailable."}
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before Select."}
+            pat.Select()
+            return {"ok": True, "tier": "tier2_uia", "background": True, "pattern": "Select", "operation": op}
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op in ("expand", "collapse"):
+        try:
+            pat = _query_pattern(el, UIA_EXPAND_COLLAPSE_PATTERN_ID, mod, "IUIAutomationExpandCollapsePattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_PATTERN_UNSUPPORTED", "operation": op, "error": "ExpandCollapsePattern unavailable."}
+            cur_state = serialize_expand_collapse_state(getattr(pat, "CurrentExpandCollapseState", None))
+            if cur_state == "leaf":
+                return {
+                    "ok": False,
+                    "code": "UIA_PATTERN_UNSUPPORTED",
+                    "operation": op,
+                    "expand_collapse_state": "leaf",
+                    "error": f"Cannot {op} a leaf element.",
+                }
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": f"Cancelled before {op}."}
+            if op == "expand":
+                pat.Expand()
+            else:
+                pat.Collapse()
+            new_state = serialize_expand_collapse_state(getattr(pat, "CurrentExpandCollapseState", None))
+            return {
+                "ok": True,
+                "tier": "tier2_uia",
+                "background": True,
+                "pattern": "ExpandCollapse",
+                "operation": op,
+                "previous_state": cur_state,
+                "expand_collapse_state": new_state,
+            }
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op == "set_text":
+        if value is None:
+            return {"ok": False, "code": "INVALID_VALUE", "operation": op, "error": "set_text requires a non-null value."}
+        try:
+            pat = _query_pattern(el, UIA_VALUE_PATTERN_ID, mod, "IUIAutomationValuePattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_VALUE_UNSUPPORTED", "operation": op, "error": "ValuePattern unavailable."}
+            if bool(getattr(pat, "CurrentIsReadOnly", False)):
+                return {
+                    "ok": False,
+                    "code": "UIA_VALUE_UNSUPPORTED",
+                    "operation": op,
+                    "readonly": True,
+                    "error": "ValuePattern is read-only.",
+                }
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before SetValue."}
+            pat.SetValue(str(value))
+            return {"ok": True, "tier": "tier2_uia", "background": True, "pattern": "ValuePattern", "operation": op}
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op in ("set_value", "increment", "decrement"):
+        try:
+            pat = _query_pattern(el, UIA_RANGE_VALUE_PATTERN_ID, mod, "IUIAutomationRangeValuePattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_VALUE_UNSUPPORTED", "operation": op, "error": "RangeValuePattern unavailable."}
+            if bool(getattr(pat, "CurrentIsReadOnly", False)):
+                return {
+                    "ok": False,
+                    "code": "UIA_VALUE_UNSUPPORTED",
+                    "operation": op,
+                    "readonly": True,
+                    "error": "RangeValuePattern is read-only.",
+                }
+            cur_min = _parse_finite_float(getattr(pat, "CurrentMinimum", None))
+            cur_max = _parse_finite_float(getattr(pat, "CurrentMaximum", None))
+            has_bounds = cur_min is not None and cur_max is not None and cur_max >= cur_min
+
+            if op == "set_value":
+                target_val = _parse_finite_float(value)
+                if target_val is None:
+                    return {
+                        "ok": False,
+                        "code": "INVALID_VALUE",
+                        "operation": op,
+                        "error": "set_value requires a finite numeric value.",
+                    }
+                if has_bounds and (target_val < cur_min or target_val > cur_max):
+                    return {
+                        "ok": False,
+                        "code": "INVALID_VALUE",
+                        "operation": op,
+                        "min": cur_min,
+                        "max": cur_max,
+                        "error": f"Value {target_val} is outside [{cur_min}, {cur_max}].",
+                    }
+                if not _begin():
+                    return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before RangeValue.SetValue."}
+                pat.SetValue(target_val)
+                return {
+                    "ok": True,
+                    "tier": "tier2_uia",
+                    "background": True,
+                    "pattern": "RangeValuePattern",
+                    "operation": op,
+                    "value": target_val,
+                    "min": cur_min,
+                    "max": cur_max,
+                }
+
+            step = _parse_finite_float(getattr(pat, "CurrentSmallChange", None))
+            if step is None or step <= 0.0:
+                return {
+                    "ok": False,
+                    "code": "UIA_INVALID_STEP",
+                    "operation": op,
+                    "small_change": getattr(pat, "CurrentSmallChange", None),
+                    "error": "RangeValuePattern requires a positive finite SmallChange for increment/decrement.",
+                }
+            cur_val = _parse_finite_float(getattr(pat, "CurrentValue", None))
+            if cur_val is None:
+                return {
+                    "ok": False,
+                    "code": "UIA_ERROR",
+                    "operation": op,
+                    "error": "RangeValuePattern CurrentValue is not finite.",
+                }
+            next_val = cur_val + step if op == "increment" else cur_val - step
+            if has_bounds:
+                next_val = max(cur_min, min(cur_max, next_val))
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": f"Cancelled before {op}."}
+            pat.SetValue(next_val)
+            return {
+                "ok": True,
+                "tier": "tier2_uia",
+                "background": True,
+                "pattern": "RangeValuePattern",
+                "operation": op,
+                "previous_value": cur_val,
+                "value": next_val,
+                "step": step,
+            }
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    if op in ("scroll_up", "scroll_down", "scroll_left", "scroll_right"):
+        try:
+            pat = _query_pattern(el, UIA_SCROLL_PATTERN_ID, mod, "IUIAutomationScrollPattern")
+            if pat is None:
+                return {"ok": False, "code": "UIA_PATTERN_UNSUPPORTED", "operation": op, "error": "ScrollPattern unavailable."}
+            vertical = op in ("scroll_up", "scroll_down")
+            cap_attr = "CurrentVerticallyScrollable" if vertical else "CurrentHorizontallyScrollable"
+            if hasattr(pat, cap_attr) and getattr(pat, cap_attr) is False:
+                return {
+                    "ok": False,
+                    "code": "UIA_PATTERN_UNSUPPORTED",
+                    "operation": op,
+                    "error": f"Element is not {'vertically' if vertical else 'horizontally'} scrollable.",
+                }
+            use_small = str(value or "").strip().lower() == "small"
+            no_amt = getattr(mod, "ScrollAmount_NoAmount", SCROLL_AMOUNT_NO_AMOUNT)
+            if op == "scroll_up":
+                h_amt = no_amt
+                v_amt = getattr(
+                    mod,
+                    "ScrollAmount_SmallDecrement" if use_small else "ScrollAmount_LargeDecrement",
+                    SCROLL_AMOUNT_SMALL_DECREMENT if use_small else SCROLL_AMOUNT_LARGE_DECREMENT,
+                )
+            elif op == "scroll_down":
+                h_amt = no_amt
+                v_amt = getattr(
+                    mod,
+                    "ScrollAmount_SmallIncrement" if use_small else "ScrollAmount_LargeIncrement",
+                    SCROLL_AMOUNT_SMALL_INCREMENT if use_small else SCROLL_AMOUNT_LARGE_INCREMENT,
+                )
+            elif op == "scroll_left":
+                h_amt = getattr(
+                    mod,
+                    "ScrollAmount_SmallDecrement" if use_small else "ScrollAmount_LargeDecrement",
+                    SCROLL_AMOUNT_SMALL_DECREMENT if use_small else SCROLL_AMOUNT_LARGE_DECREMENT,
+                )
+                v_amt = no_amt
+            else:
+                h_amt = getattr(
+                    mod,
+                    "ScrollAmount_SmallIncrement" if use_small else "ScrollAmount_LargeIncrement",
+                    SCROLL_AMOUNT_SMALL_INCREMENT if use_small else SCROLL_AMOUNT_LARGE_INCREMENT,
+                )
+                v_amt = no_amt
+            if not _begin():
+                return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": f"Cancelled before {op}."}
+            pat.Scroll(h_amt, v_amt)
+            return {
+                "ok": True,
+                "tier": "tier2_uia",
+                "background": True,
+                "pattern": "ScrollPattern",
+                "operation": op,
+                "amount": "small" if use_small else "large",
+            }
+        except Exception as exc:
+            _rollback()
+            return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+    # op == "focus": re-read live IsEnabled AND IsKeyboardFocusable immediately before SetFocus
+    enabled_now = _read_live_bool_prop(el, UIA_IS_ENABLED_PROPERTY_ID, "CurrentIsEnabled")
+    focusable_now = _read_live_bool_prop(el, UIA_IS_KEYBOARD_FOCUSABLE_PROPERTY_ID, "CurrentIsKeyboardFocusable")
+    if enabled_now is not True or focusable_now is not True:
+        return {
+            "ok": False,
+            "code": "UIA_NOT_FOCUSABLE",
+            "operation": op,
+            "enabled": enabled_now,
+            "keyboard_focusable": focusable_now,
+            "error": "Element is not currently enabled and keyboard-focusable.",
+        }
+    try:
+        if not _begin():
+            return {"ok": False, "code": "UIA_TIMEOUT", "tier": "tier2_uia", "invoke_in_flight": False, "error": "Cancelled before SetFocus."}
+        el.SetFocus()
+        return {
+            "ok": True,
+            "tier": "tier2_uia",
+            "background": True,
+            "pattern": "SetFocus",
+            "operation": op,
+            "enabled": True,
+            "keyboard_focusable": True,
+        }
+    except Exception as exc:
+        _rollback()
+        return {"ok": False, "code": "UIA_ERROR", "operation": op, "error": str(exc)}
+
+
+def _execute_uia_pattern_sync(
+    entry: dict[str, Any] | None,
+    live_el: Any | None,
+    target_text: str | None,
+    target_hwnd: int,
+    operation: str,
+    value: Any,
+    deadline: float | None,
+    invoke_guard: _InvokeGuard | None,
+    expected_process_generation: str | None,
+    expected_runtime_id: str | tuple[int, ...] | list[int] | None,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    uia, mod = _ensure_uia_client()
+    el = live_el
+    ref_label = str(entry.get("ref", "")) if entry is not None else ""
+
+    if entry is not None:
+        mismatch = _verify_ref_identity(
+            entry,
+            el,
+            requested_hwnd=target_hwnd or None,
+            expected_process_generation=expected_process_generation,
+            expected_runtime_id=expected_runtime_id,
+        )
+        if mismatch is not None:
+            return mismatch
+        if el is None:
+            return {
+                "ok": False,
+                "code": "STALE_STATE",
+                "ref": ref_label,
+                "error": f"Cached live UIA element missing for ref '{ref_label}'. Re-run snapshot.",
+            }
+    else:
+        root = uia.ElementFromHandle(target_hwnd) if target_hwnd else uia.GetRootElement()
+        if not root:
+            return {"ok": False, "code": "UIA_NO_ROOT", "error": "Could not acquire UIA root element."}
+        el = _uia_find_by_text(root, uia, mod, target_text or "", deadline=deadline)
+        if el is None:
+            return {"ok": False, "code": "UIA_NOT_FOUND", "error": f"UIA element '{target_text}' not found."}
+
+    res = _execute_pattern_on_element(el, mod, operation, value=value, invoke_guard=invoke_guard)
+    if ref_label and "ref" not in res:
+        res["ref"] = ref_label
+    if target_hwnd and "hwnd" not in res:
+        res["hwnd"] = target_hwnd
+    res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+    return res
+
+
+def execute_uia_pattern(
+    ref_or_target: str,
+    operation: str,
+    *,
+    value: Any = None,
+    title: str | None = None,
+    hwnd: int | None = None,
+    timeout_ms: int = 250,
+    expected_process_generation: str | None = None,
+    expected_runtime_id: str | tuple[int, ...] | list[int] | None = None,
+) -> dict[str, Any]:
+    """Execute a pattern-authorized UIA mutation on a cached ref (e1, ...) or element query."""
+    op = str(operation or "").strip().lower()
+    if op not in _SUPPORTED_PATTERN_OPS:
+        return {
+            "ok": False,
+            "code": "INVALID_ACTION",
+            "operation": op,
+            "error": f"Unsupported UIA pattern operation '{operation}'.",
+        }
+
+    target_str = str(ref_or_target or "").strip()
+    if not target_str:
+        return {"ok": False, "code": "MISSING_TARGET", "error": "ref_or_target is required."}
+
+    entry, live_el = UIA_REF_CACHE.get_with_element(target_str)
+    is_ref_like = bool(_REF_TOKEN_RE.match(target_str))
+    if entry is None and is_ref_like:
+        return {
+            "ok": False,
+            "code": "REF_NOT_FOUND",
+            "ref": target_str,
+            "error": f"UIA ref '{target_str}' not found or expired. Run snapshot --mode tree first.",
+        }
+
+    if entry is not None:
+        entry_hwnd = int(entry.get("hwnd") or 0)
+        if hwnd and entry_hwnd and int(hwnd) != entry_hwnd:
+            return {
+                "ok": False,
+                "code": "STALE_STATE",
+                "ref": str(entry.get("ref", target_str)),
+                "error": f"Cached ref '{target_str}' hwnd {entry_hwnd} does not match target hwnd {int(hwnd)}.",
+            }
+        target_hwnd = entry_hwnd or int(hwnd or 0)
+        mismatch = _verify_ref_identity(
+            entry,
+            None,
+            requested_hwnd=int(hwnd) if hwnd else None,
+            expected_process_generation=expected_process_generation,
+            expected_runtime_id=expected_runtime_id,
+        )
+        if mismatch is not None:
+            return mismatch
+    else:
+        target_hwnd = _resolve_target_hwnd(title, hwnd=hwnd)
+
+    if target_hwnd:
+        uipi = check_uipi_access(target_hwnd)
+        if not uipi["allowed"]:
+            return {"ok": False, "code": "ELEVATION_REQUIRED", "error": "Target window is elevated.", "uipi": uipi}
+
+    soft_deadline = time.perf_counter() + max(0.02, (timeout_ms * 0.85) / 1000.0)
+    invoke_guard = _InvokeGuard()
+    return _run_with_deadline(
+        _execute_uia_pattern_sync,
+        entry,
+        live_el,
+        None if entry is not None else target_str,
+        target_hwnd,
+        op,
+        value,
+        soft_deadline,
+        invoke_guard,
+        expected_process_generation,
+        expected_runtime_id,
+        timeout_ms=timeout_ms,
+        invoke_guard=invoke_guard,
+    )
+
+
 def _snapshot_uia_tree_sync(
     hwnd: int,
     max_elements: int = 80,
@@ -1212,8 +1930,20 @@ def _snapshot_uia_tree_sync(
     cache_generation: int | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    # Hoist monitor enumeration ONCE outside the node traversal loop
+    if display_mapper is None:
+        return {"ok": False, "code": "UIA_ERROR", "error": "display_mapper unavailable (numpy missing)."}
+    # Hoist monitor enumeration and process identity lookup ONCE outside the node traversal loop
     monitors = display_mapper.list_monitors()
+    win_pid = 0
+    if hwnd and user32 is not None:
+        try:
+            pid_buf = DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_buf))
+            win_pid = int(pid_buf.value)
+        except Exception:
+            win_pid = 0
+    win_creation_time = get_process_creation_time(win_pid) if win_pid > 0 else 0
+    win_process_generation = _hash_process_generation(hwnd, win_pid, win_creation_time)
 
     uia, mod = _ensure_uia_client()
     cache_req = _build_cache_request(uia, mod)
@@ -1303,6 +2033,10 @@ def _snapshot_uia_tree_sync(
                 cy = (bounds[1] + bounds[3]) // 2
                 nx, ny, mon_idx = display_mapper.physical_to_norm(cx, cy, monitors=monitors)
                 ref_id = f"e{len(elements) + 1}"
+                rid = _read_cached_runtime_id(cand)
+                rid_digest = _runtime_id_digest(rid)
+                patterns = _read_cached_patterns(cand, is_enabled)
+                elem_process_generation = _hash_process_generation(hwnd, win_pid, win_creation_time, rid)
                 item: dict[str, Any] = {
                     "ref": ref_id,
                     "role": role or CONTROL_TYPE_NAMES.get(ctype, "Control"),
@@ -1311,25 +2045,33 @@ def _snapshot_uia_tree_sync(
                     "monitor": mon_idx,
                     "rect": list(bounds),
                     "enabled": is_enabled,
+                    "patterns": patterns,
                 }
                 if automation_id:
                     item["automation_id"] = automation_id
                 if value:
                     item["value"] = value[:200]
+                if rid_digest:
+                    item["runtime_id"] = rid_digest
                 elements.append(item)
 
                 cache_entry: dict[str, Any] = {
                     **item,
                     "hwnd": hwnd,
+                    "pid": win_pid,
                     "control_type": ctype,
                     "center_phys": [cx, cy],
-                    "runtime_id": _read_cached_runtime_id(cand),
+                    "runtime_id": rid,
+                    "runtime_id_digest": rid_digest,
+                    "process_generation": elem_process_generation,
                 }
                 cache_records.append((cache_entry, cand))
                 if partial_state is not None:
                     partial_state["elements"] = list(elements)
                     partial_state["cache_records"] = list(cache_records)
                     partial_state["visited"] = visited
+                    partial_state["pid"] = win_pid
+                    partial_state["process_generation"] = win_process_generation
 
             # Decide whether to descend into this child's subtree
             if depth + 1 >= max_depth:
@@ -1350,6 +2092,8 @@ def _snapshot_uia_tree_sync(
         "tier": "tier2_uia",
         "mode": "tree",
         "hwnd": hwnd,
+        "pid": win_pid,
+        "process_generation": win_process_generation,
         "count": len(elements),
         "elements": elements,
         "partial": partial,
@@ -1386,7 +2130,7 @@ def snapshot_uia_tree(
         recs = partial_state.get("cache_records") or []
         if recs:
             UIA_REF_CACHE.replace_snapshot(recs, generation=cache_generation)
-        return {
+        payload: dict[str, Any] = {
             "ok": True,
             "tier": "tier2_uia",
             "mode": "tree",
@@ -1398,6 +2142,11 @@ def snapshot_uia_tree(
             "visited": int(partial_state.get("visited", len(elems))),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
+        if "pid" in partial_state:
+            payload["pid"] = partial_state["pid"]
+        if "process_generation" in partial_state:
+            payload["process_generation"] = partial_state["process_generation"]
+        return payload
 
     return _run_with_deadline(
         _snapshot_uia_tree_sync,

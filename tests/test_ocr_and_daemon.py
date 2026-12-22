@@ -8,6 +8,7 @@ import sys
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
+import pytest
 
 from scripts.engines import tier25_ocr, tier3_vision
 
@@ -39,6 +40,7 @@ def _render_ui_mockup(out_path: Path) -> Image.Image:
     return img
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Live WinRT OCR requires Windows")
 def test_live_winrt_ocr_locates_ui_buttons_and_warms_up(tmp_path: Path) -> None:
     img_path = tmp_path / "ui_mockup.png"
     _render_ui_mockup(img_path)
@@ -68,11 +70,18 @@ def test_live_winrt_ocr_locates_ui_buttons_and_warms_up(tmp_path: Path) -> None:
 
 
 def test_snapshot_returns_desktop_capture_unavailable_cleanly() -> None:
-    with patch(
-        "scripts.engines.tier3_vision.capture_region_pil",
-        side_effect=tier3_vision.DesktopCaptureUnavailableError(
-            "BitBlt failed",
-            {"window_station": "WinSta0", "thread_desktop": "exebox-test", "is_interactive_default": False},
+    fake_mons = [
+        {"index": 0, "left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080, "is_primary": True}
+    ]
+    with (
+        patch("scripts.engines.tier3_vision.list_monitors", return_value=fake_mons),
+        patch("scripts.engines.tier3_vision.get_monitor", return_value=fake_mons[0]),
+        patch(
+            "scripts.engines.tier3_vision.capture_region_pil",
+            side_effect=tier3_vision.DesktopCaptureUnavailableError(
+                "BitBlt failed",
+                {"window_station": "WinSta0", "thread_desktop": "exebox-test", "is_interactive_default": False},
+            ),
         ),
     ):
         res = tier3_vision.snapshot(monitor_index=0)
@@ -99,22 +108,36 @@ def test_warm_daemon_end_to_end_ipc_latency(tmp_path: Path) -> None:
         assert proc.returncode == 0, f"CLI failed ({args}): stdout={proc.stdout} stderr={proc.stderr}"
         return json.loads(proc.stdout.strip())
 
+    def _assert_v3_ok(res: dict) -> dict:
+        assert res["ok"] is True
+        assert isinstance(res.get("request_id"), str) and res["request_id"]
+        assert isinstance(res.get("data"), dict)
+        assert isinstance(res.get("warnings"), list)
+        return res["data"]
+
     try:
         start_res = _run_cli("daemon", "start")
-        assert start_res["ok"] is True
-        assert start_res["running"] is True
+        start_data = _assert_v3_ok(start_res)
+        assert start_data["running"] is True
 
         _run_cli("daemon", "status")  # warm socket/ARP cache
         status_res = _run_cli("daemon", "status")
-        assert status_res["ok"] is True
-        assert status_res["running"] is True
-        assert status_res["daemon_ms"] < 10.0
-        assert status_res["ipc_ms"] < 50.0
+        status_data = _assert_v3_ok(status_res)
+        assert status_data["running"] is True
+        if sys.platform == "win32":
+            assert status_data["daemon_ms"] < 10.0
+            assert status_data["ipc_ms"] < 50.0
+        else:
+            assert status_data["daemon_ms"] < 50.0
+            assert status_data["ipc_ms"] < 150.0
 
         doc_res = _run_cli("doctor")
-        assert doc_res["ok"] is True
-        assert doc_res["uia_available"] is True
-        assert "desktop_environment" in doc_res
+        doc_data = _assert_v3_ok(doc_res)
+        assert doc_data["schema_version"] == "3.0.0"
+        assert "uia_available" in doc_data
+        assert "desktop_environment" in doc_data
+        if sys.platform == "win32":
+            assert doc_data["uia_available"] is True
     finally:
         subprocess.run(
             [sys.executable, str(cli_path), "daemon", "stop"],

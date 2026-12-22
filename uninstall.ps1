@@ -89,7 +89,7 @@ function Stop-PythonProcessFromStateFile {
 }
 
 Write-Host ""
-Write-Host "=== Agent-Eye (antigravity-human-control) Uninstaller ===" -ForegroundColor Cyan
+Write-Host "=== Agent-Eye (antigravity-human-control) v3.0.0 Uninstaller ===" -ForegroundColor Cyan
 if ($DryRun) {
     Write-Host "[DryRun Mode] No processes, junctions, or files will be modified." -ForegroundColor Yellow
 }
@@ -158,8 +158,8 @@ foreach ($Target in $Targets) {
     }
 }
 
-# Step 3: Clean runtime state files (daemon, tray, hud, session keys, snapshots)
-Write-Host "[3/4] Cleaning daemon, tray, and runtime state..." -ForegroundColor Cyan
+# Step 3: Clean runtime state files (daemon, tray, hud, session keys, snapshots, v3 audit/idempotency/archives)
+Write-Host "[3/4] Cleaning daemon, tray, and v3 runtime state..." -ForegroundColor Cyan
 if (Test-Path -LiteralPath $StateDir -PathType Container) {
     $RuntimeFiles = @(
         "daemon.json",
@@ -188,6 +188,25 @@ if (Test-Path -LiteralPath $StateDir -PathType Container) {
         }
     }
 
+    # Optional v3.0.0 SQLite audit & idempotency DBs (including -wal, -shm, -journal sidecars)
+    $V3DbPatterns = @(
+        "audit_medium.db*",
+        "audit_high.db*",
+        "idempotency_medium.db*",
+        "idempotency_high.db*"
+    )
+    foreach ($pattern in $V3DbPatterns) {
+        $dbMatches = @(Get-ChildItem -LiteralPath $StateDir -Filter $pattern -File -ErrorAction SilentlyContinue)
+        foreach ($dbFile in $dbMatches) {
+            if ($DryRun) {
+                Write-Host "  [DryRun] Would remove v3 state file -> $($dbFile.FullName)" -ForegroundColor Yellow
+            } else {
+                Remove-Item -LiteralPath $dbFile.FullName -Force -ErrorAction SilentlyContinue
+                Write-Host "  Removed -> $($dbFile.Name)" -ForegroundColor Gray
+            }
+        }
+    }
+
     $SnapDir = Join-Path $StateDir "snapshots"
     if (Test-Path -LiteralPath $SnapDir) {
         if ($DryRun) {
@@ -195,6 +214,28 @@ if (Test-Path -LiteralPath $StateDir -PathType Container) {
         } else {
             Remove-Item -LiteralPath $SnapDir -Recurse -Force -ErrorAction SilentlyContinue
             Write-Host "  Removed -> snapshots\" -ForegroundColor Gray
+        }
+    }
+
+    # Optional v3.0.0 local context archive directories (safe against missing dirs and reparse points)
+    $V3ArchiveDirs = @(
+        "archives_medium",
+        "archives_high"
+    )
+    foreach ($dirName in $V3ArchiveDirs) {
+        $dirPath = Join-Path $StateDir $dirName
+        if (Test-Path -LiteralPath $dirPath -PathType Container) {
+            if ($DryRun) {
+                Write-Host "  [DryRun] Would remove v3 archive dir -> $dirPath" -ForegroundColor Yellow
+            } else {
+                $dirItem = Get-Item -LiteralPath $dirPath -Force -ErrorAction SilentlyContinue
+                if ($null -ne $dirItem -and ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                    [System.IO.Directory]::Delete($dirPath, $false)
+                } else {
+                    Remove-Item -LiteralPath $dirPath -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                Write-Host "  Removed -> $dirName\" -ForegroundColor Gray
+            }
         }
     }
 

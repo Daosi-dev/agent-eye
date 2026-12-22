@@ -1,14 +1,11 @@
 """Tests for 64-bit INPUT size, DPI awareness, multi-monitor math, and Outer-Ruler rendering."""
 
 import ctypes
-from PIL import Image
+import sys
 
-from scripts.display_mapper import (
-    norm_to_physical,
-    physical_to_norm,
-    physical_to_sendinput_abs,
-    render_outer_ruler_grid,
-)
+from PIL import Image
+import pytest
+
 from scripts.win32_core import INPUT, enable_dpi_awareness
 
 
@@ -17,12 +14,16 @@ def test_x64_input_struct_size() -> None:
         assert ctypes.sizeof(INPUT) == 40
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 DPI awareness requires Windows")
 def test_dpi_awareness_enabled() -> None:
     mode = enable_dpi_awareness()
     assert mode in {"per_monitor_v2", "per_monitor_v1", "system_dpi_aware", "already_initialized"}
 
 
 def test_negative_multimonitor_roundtrip() -> None:
+    pytest.importorskip("numpy")
+    from scripts.display_mapper import norm_to_physical, physical_to_norm, physical_to_sendinput_abs
+
     monitors = [
         {"index": 0, "left": 0, "top": 0, "right": 1920, "bottom": 1080, "width": 1920, "height": 1080, "is_primary": True},
         {"index": 1, "left": -1366, "top": 0, "right": 0, "bottom": 768, "width": 1366, "height": 768, "is_primary": False},
@@ -44,6 +45,9 @@ def test_negative_multimonitor_roundtrip() -> None:
 
 
 def test_outer_ruler_dimensions() -> None:
+    pytest.importorskip("numpy")
+    from scripts.display_mapper import render_outer_ruler_grid
+
     img = Image.new("RGB", (800, 600), (40, 45, 55))
     out = render_outer_ruler_grid(img, margin=28)
     assert out.size == (856, 656)

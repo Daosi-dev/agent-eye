@@ -15,6 +15,13 @@ import threading
 import time
 from typing import Any
 
+from scripts.contracts import (
+    SCHEMA_VERSION,
+    err_envelope,
+    new_request_id,
+    normalize_to_v3,
+    ok_envelope,
+)
 from scripts.win32_core import (
     enable_dpi_awareness,
     get_integrity_tag,
@@ -35,6 +42,21 @@ def get_daemon_info_path(tag: str | None = None) -> Path:
     return get_state_dir() / f"daemon_{t}.json"
 
 
+def _attach_daemon_ms(resp: dict[str, Any], elapsed_ms: float) -> dict[str, Any]:
+    out = normalize_to_v3(resp)
+    if out.get("ok") is True:
+        data = dict(out.get("data") or {})
+        data["daemon_ms"] = elapsed_ms
+        out["data"] = data
+    else:
+        err = dict(out.get("error") or {})
+        details = dict(err.get("details") or {})
+        details["daemon_ms"] = elapsed_ms
+        err["details"] = details
+        out["error"] = err
+    return out
+
+
 def ensure_session_key(tag: str | None = None) -> str:
     t = tag or get_integrity_tag()
     key_path = get_session_key_path(t)
@@ -44,6 +66,12 @@ def ensure_session_key(tag: str | None = None) -> str:
             return val
     val = secrets.token_hex(32)
     key_path.write_text(val, encoding="utf-8")
+    if sys.platform != "win32":
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        return val
     # Restrict ACL strictly by integrity level
     try:
         if t == "high":
@@ -82,9 +110,17 @@ class _DaemonServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], handler_cls: Any, router: Any, session_key: str):
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: Any,
+        router: Any,
+        session_key: str,
+        integrity_tag: str = "medium",
+    ):
         self.router = router
         self.session_key = session_key
+        self.integrity_tag = integrity_tag
         self.started_at = time.time()
         self.shutdown_event = threading.Event()
         super().__init__(server_address, handler_cls)
@@ -100,41 +136,73 @@ class _RequestHandler(socketserver.StreamRequestHandler):
             t0 = time.perf_counter()
             try:
                 req = json.loads(raw.decode("utf-8"))
+                if not isinstance(req, dict):
+                    raise ValueError("Request payload must be a JSON object.")
             except Exception as exc:
-                self._send({"ok": False, "code": "INVALID_JSON", "error": str(exc)})
+                self._send(
+                    _attach_daemon_ms(
+                        err_envelope("INVALID_JSON", str(exc)),
+                        round((time.perf_counter() - t0) * 1000.0, 2),
+                    )
+                )
                 continue
+
+            req_args = req.get("args") if isinstance(req.get("args"), dict) else {}
+            req_id = str(req.get("request_id") or req_args.get("request_id") or "").strip() or new_request_id()
 
             key = str(req.get("key", ""))
             if not hmac.compare_digest(key.encode("utf-8"), self.server.session_key.encode("utf-8")):
-                self._send({"ok": False, "code": "AUTH_FAILED", "error": "Invalid session key."})
+                self._send(
+                    _attach_daemon_ms(
+                        err_envelope("AUTH_FAILED", "Invalid session key.", request_id=req_id),
+                        round((time.perf_counter() - t0) * 1000.0, 2),
+                    )
+                )
                 continue
 
             cmd = str(req.get("cmd", ""))
-            args = req.get("args") or {}
+            args = dict(req_args)
+            if "request_id" not in args and req.get("request_id"):
+                args["request_id"] = req_id
             debug = bool(req.get("debug", False))
 
             if cmd == "ping":
                 rid, label = get_process_integrity_level(None)
-                resp: dict[str, Any] = {
-                    "ok": True,
-                    "pid": os.getpid(),
-                    "uptime_s": round(time.time() - self.server.started_at, 2),
-                    "integrity": label,
-                    "integrity_rid": rid,
-                }
+                resp: dict[str, Any] = ok_envelope(
+                    {
+                        "pid": os.getpid(),
+                        "uptime_s": round(time.time() - self.server.started_at, 2),
+                        "integrity": label,
+                        "integrity_rid": rid,
+                        "integrity_tag": self.server.integrity_tag,
+                        "schema_version": SCHEMA_VERSION,
+                    },
+                    request_id=req_id,
+                )
             elif cmd == "shutdown":
-                resp = {"ok": True, "message": "Daemon shutting down."}
+                resp = _attach_daemon_ms(
+                    ok_envelope({"message": "Daemon shutting down."}, request_id=req_id),
+                    round((time.perf_counter() - t0) * 1000.0, 2),
+                )
                 self._send(resp)
                 self.server.shutdown_event.set()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             else:
                 try:
-                    resp = self.server.router.dispatch(cmd, args, debug=debug)
+                    if hasattr(self.server.router, "execute"):
+                        resp = self.server.router.execute(cmd, args, debug=debug)
+                    else:
+                        resp = self.server.router.dispatch(cmd, args, debug=debug)
                 except Exception as exc:
-                    resp = {"ok": False, "code": "INTERNAL_ERROR", "error": str(exc)}
+                    resp = err_envelope(
+                        "INTERNAL_ERROR",
+                        str(exc),
+                        request_id=req_id,
+                        details={"exception_type": type(exc).__name__},
+                    )
 
-            resp["daemon_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+            resp = _attach_daemon_ms(resp, round((time.perf_counter() - t0) * 1000.0, 2))
             self._send(resp)
 
     def _send(self, payload: dict[str, Any]) -> None:
@@ -186,21 +254,28 @@ def _start_prewarm_thread(shutdown_event: threading.Event | None = None) -> thre
 
 
 def run_daemon(port: int = 0) -> None:
-    from scripts.engines import tier1_browser
+    try:
+        from scripts.engines import tier1_browser
+    except ImportError:
+        tier1_browser = None  # type: ignore[assignment]
     from scripts.fallback_router import FallbackRouter
 
-    session_key = ensure_session_key()
-    router = FallbackRouter()
-    server = _DaemonServer(("127.0.0.1", port), _RequestHandler, router, session_key)
+    tag = get_integrity_tag()
+    state_dir = get_state_dir()
+    session_key = ensure_session_key(tag)
+    router = FallbackRouter(integrity_tag=tag, state_dir=state_dir)
+    server = _DaemonServer(("127.0.0.1", port), _RequestHandler, router, session_key, integrity_tag=tag)
     actual_port = int(server.server_address[1])
 
-    info_path = get_daemon_info_path()
+    info_path = get_daemon_info_path(tag)
     info_path.write_text(
         json.dumps(
             {
                 "host": "127.0.0.1",
                 "port": actual_port,
                 "pid": os.getpid(),
+                "integrity_tag": tag,
+                "schema_version": SCHEMA_VERSION,
                 "python": sys.executable,
                 "started_at": time.time(),
             },
@@ -217,13 +292,17 @@ def run_daemon(port: int = 0) -> None:
     finally:
         server.shutdown_event.set()
         try:
-            router.close()
+            if hasattr(router, "shutdown"):
+                router.shutdown()
+            else:
+                router.close()
         except Exception:
             pass
         try:
-            close_pool = getattr(tier1_browser, "close_cdp_pool", None)
-            if callable(close_pool):
-                close_pool()
+            if tier1_browser is not None:
+                close_pool = getattr(tier1_browser, "close_cdp_pool", None)
+                if callable(close_pool):
+                    close_pool()
         except Exception:
             pass
         try:

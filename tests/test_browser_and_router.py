@@ -571,7 +571,10 @@ def test_router_hud_json_mtime_cache_and_safe_kwarg_forwarding(tmp_path: Path, m
     hud_file = tmp_path / "hud.json"
     hud_file.write_text(json.dumps({"port": 50001, "pid": 1234}), encoding="utf-8")
 
-    with patch("scripts.fallback_router.read_hud_info", wraps=lambda: json.loads(hud_file.read_text(encoding="utf-8"))) as mock_read:
+    with (
+        patch("scripts.fallback_router.get_hud_info_path", return_value=hud_file),
+        patch("scripts.fallback_router.read_hud_info", wraps=lambda: json.loads(hud_file.read_text(encoding="utf-8"))) as mock_read,
+    ):
         i1 = router._get_hud_info_cached()
         i2 = router._get_hud_info_cached()
         assert i1 == {"port": 50001, "pid": 1234}
@@ -635,6 +638,14 @@ def test_router_expanded_batch_actions() -> None:
 # ---------------------------------------------------------------------------
 # 6. CLI Direct-RPC Fast Path, Tray Wiring, Batch Files & New Subcommands
 # ---------------------------------------------------------------------------
+def _assert_v3_ok(res: dict[str, Any]) -> dict[str, Any]:
+    assert res["ok"] is True
+    assert isinstance(res.get("request_id"), str) and res["request_id"]
+    assert isinstance(res.get("data"), dict)
+    assert isinstance(res.get("warnings"), list)
+    return res["data"]
+
+
 def test_cli_direct_rpc_first_and_autostart_fallback(capsys: pytest.CaptureFixture[str]) -> None:
     # Warm daemon running -> direct _send_rpc succeeds on first try; _ensure_daemon_running is NEVER called!
     with (
@@ -646,7 +657,9 @@ def test_cli_direct_rpc_first_and_autostart_fallback(capsys: pytest.CaptureFixtu
         mock_rpc.assert_called_once()
         mock_ensure.assert_not_called()
         out = json.loads(capsys.readouterr().out)
-        assert out["ok"] is True
+        data = _assert_v3_ok(out)
+        assert data["count"] == 0
+        assert data["windows"] == []
 
     # Cold daemon -> first _send_rpc raises ConnectionRefusedError -> calls _ensure_daemon_running and retries!
     rpc_calls = {"n": 0}
@@ -665,26 +678,36 @@ def test_cli_direct_rpc_first_and_autostart_fallback(capsys: pytest.CaptureFixtu
         assert rc2 == 0
         assert rpc_calls["n"] == 2
         mock_ensure.assert_called_once()
-        assert json.loads(capsys.readouterr().out)["ok"] is True
+        out2 = json.loads(capsys.readouterr().out)
+        assert _assert_v3_ok(out2)["cmd"] == "windows"
 
 
 def test_cli_tray_subcommand_wiring(capsys: pytest.CaptureFixture[str]) -> None:
+    import sys
+    import types
+
+    m_st = MagicMock(return_value={"ok": True, "running": False, "pid": None})
+    m_start = MagicMock(return_value={"ok": True, "action": "start", "pid": 4321, "running": True})
+    m_stop = MagicMock(return_value={"ok": True, "action": "stop", "stopped": True, "running": False})
+    fake_tray = types.ModuleType("scripts.tray_icon")
+    fake_tray.tray_status = m_st  # type: ignore[attr-defined]
+    fake_tray.tray_start = m_start  # type: ignore[attr-defined]
+    fake_tray.tray_stop = m_stop  # type: ignore[attr-defined]
+
     with (
-        patch("scripts.tray_icon.tray_status", return_value={"ok": True, "running": False, "pid": None}) as m_st,
-        patch("scripts.tray_icon.tray_start", return_value={"ok": True, "action": "start", "pid": 4321, "running": True}) as m_start,
-        patch("scripts.tray_icon.tray_stop", return_value={"ok": True, "action": "stop", "stopped": True, "running": False}) as m_stop,
+        patch.dict(sys.modules, {"scripts.tray_icon": fake_tray}),
         patch("scripts.cli._send_rpc") as mock_rpc,
     ):
         assert cli.main(["tray", "status"]) == 0
-        assert json.loads(capsys.readouterr().out)["running"] is False
+        assert _assert_v3_ok(json.loads(capsys.readouterr().out))["running"] is False
         m_st.assert_called_once()
 
         assert cli.main(["tray", "start"]) == 0
-        assert json.loads(capsys.readouterr().out)["pid"] == 4321
+        assert _assert_v3_ok(json.loads(capsys.readouterr().out))["pid"] == 4321
         m_start.assert_called_once()
 
         assert cli.main(["tray", "stop"]) == 0
-        assert json.loads(capsys.readouterr().out)["stopped"] is True
+        assert _assert_v3_ok(json.loads(capsys.readouterr().out))["stopped"] is True
         m_stop.assert_called_once()
 
         mock_rpc.assert_not_called()
@@ -720,11 +743,11 @@ def test_cli_batch_steps_file_at_syntax_global_flags_and_compact(tmp_path: Path,
         assert cli.main(["batch", "--steps", f"@{steps_file}", "--compact"]) == 0
         assert captured[-1][1]["steps"] == steps_data
         compact_out = json.loads(capsys.readouterr().out)
-        assert compact_out["ok"] is True
-        assert compact_out["tier"] == "tier1_browser"
-        assert compact_out["elapsed_ms"] == 8.5
-        assert "monitors" not in compact_out
-        assert "optional_none" not in compact_out
+        compact_data = _assert_v3_ok(compact_out)
+        assert compact_data["tier"] == "tier1_browser"
+        assert compact_data["elapsed_ms"] == 8.5
+        assert "monitors" not in compact_data
+        assert "optional_none" not in compact_data
 
         # 3. Verify all new browser subcommands parse cleanly
         assert cli.main(["snapshot", "--mode", "dom", "--max-elements", "80", "--save-raw", "--cdp-port", "9222"]) == 0
