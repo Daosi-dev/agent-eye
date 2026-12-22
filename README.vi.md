@@ -25,12 +25,12 @@ Vận hành trên **Warm Daemon (`<7 ms` IPC baseline)** và **Bộ định tuy�
 
 https://github.com/user-attachments/assets/2706e7e9-fea5-468a-abdd-3c417a5b6ad9
 
-> **▶ [Mở Trình Phát Toàn Màn Hình](https://daosi-dev.github.io/agent-eye/)** — phim 32s 1080p 60fps stereo dựng bằng Skia & SciPy trong [`motion_studio/`](motion_studio/) (xem [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md)).
+> **▶ [Mở Trình Phát Toàn Màn Hình](https://daosi-dev.github.io/agent-eye/)** — phim 24s 1080p 60fps stereo (128 BPM + foley công nghiệp + tách lớp parallax Nano Banana) dựng trong [`motion_studio/`](motion_studio/) (xem [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md)).
 >
 > <details>
-> <summary>Bản xem trước WebP động không tiếng (offline / trình xem Markdown cục bộ)</summary>
+> <summary>Bản xem trước WebP không tiếng (v4 Nano Banana Parallax)</summary>
 >
-> ![Xem trước Phim Giới Thiệu 60fps của Agent-Eye](media/agent-eye-preview.webp)
+> ![Xem trước Phim Giới Thiệu 60fps v4 của Agent-Eye](media/agent-eye-preview-v4.webp)
 >
 > </details>
 
@@ -150,7 +150,7 @@ Mã nguồn được tách gọn sau các facade mỏng: `scripts/router/` (đ�
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Dev
 .\.venv\Scripts\pytest.exe -v
-.\.venv\Scripts\python.exe -m motion_studio.render_launch_film --out media\agent-eye-launch-v3-60fps.mp4
+.\.venv\Scripts\python.exe -m motion_studio.render_launch_film --out media\agent-eye-launch-v4-60fps.mp4
 ```
 
 Maintainer: [`docs/GITHUB_SEO_CHECKLIST.md`](docs/GITHUB_SEO_CHECKLIST.md) · [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md) · Giấy phép [MIT](LICENSE).

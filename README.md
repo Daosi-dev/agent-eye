@@ -25,12 +25,12 @@ Powered by a persistent **Warm Daemon (`<7 ms` IPC baseline)** and a **5-Tier Sm
 
 https://github.com/user-attachments/assets/2706e7e9-fea5-468a-abdd-3c417a5b6ad9
 
-> **▶ [Open Full-Screen Showcase](https://daosi-dev.github.io/agent-eye/)** — 32s 1080p 60fps stereo film built with Skia & SciPy in [`motion_studio/`](motion_studio/) (see [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md)).
+> **▶ [Open Full-Screen Showcase](https://daosi-dev.github.io/agent-eye/)** — 24s 1080p 60fps stereo film (128 BPM + industrial foley + Nano Banana 2.5D parallax layers) built in [`motion_studio/`](motion_studio/) (see [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md)).
 >
 > <details>
-> <summary>Silent Animated WebP Preview (offline / local Markdown viewers)</summary>
+> <summary>Silent Animated WebP Preview (v4 Nano Banana Parallax)</summary>
 >
-> ![Agent-Eye 60fps Launch Film Preview](media/agent-eye-preview.webp)
+> ![Agent-Eye v4 60fps Launch Film Preview](media/agent-eye-preview-v4.webp)
 >
 > </details>
 
@@ -150,7 +150,7 @@ Core logic is split into clean subpackages behind thin facades: `scripts/router/
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Dev
 .\.venv\Scripts\pytest.exe -v
-.\.venv\Scripts\python.exe -m motion_studio.render_launch_film --out media\agent-eye-launch-v3-60fps.mp4
+.\.venv\Scripts\python.exe -m motion_studio.render_launch_film --out media\agent-eye-launch-v4-60fps.mp4
 ```
 
 Maintainers: [`docs/GITHUB_SEO_CHECKLIST.md`](docs/GITHUB_SEO_CHECKLIST.md) · [`docs/VIDEO_HOSTING.md`](docs/VIDEO_HOSTING.md) · Licensed under [MIT](LICENSE).
