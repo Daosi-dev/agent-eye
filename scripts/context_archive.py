@@ -97,6 +97,17 @@ def _read_validated_summary_file(summary_file: str) -> tuple[str, str]:
     except OSError as exc:
         if getattr(exc, "errno", None) == getattr(os, "ELOOP", None) or sf.is_symlink():
             raise ValueError("SYMLINK_BLOCKED") from exc
+        if isinstance(exc, IsADirectoryError):
+            raise ValueError("SUMMARY_FILE_NOT_REGULAR") from exc
+        try:
+            lmode = os.lstat(str(sf)).st_mode
+        except OSError:
+            lmode = None
+        if lmode is not None:
+            if stat.S_ISLNK(lmode):
+                raise ValueError("SYMLINK_BLOCKED") from exc
+            if not stat.S_ISREG(lmode):
+                raise ValueError("SUMMARY_FILE_NOT_REGULAR") from exc
         raise FileNotFoundError(f"SUMMARY_FILE_NOT_FOUND: {summary_file}") from exc
 
     try:
